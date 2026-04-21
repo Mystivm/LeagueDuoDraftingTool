@@ -1,0 +1,31 @@
+kind = "web"
+previewPath = "/"
+title = "LoL Mid-Jungle Duo Evaluator"
+version = "1.0.0"
+id = "artifacts/draft-evaluator"
+router = "path"
+
+[[integratedSkills]]
+name = "react-vite"
+version = "1.0.0"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 20173
+
+[services.development]
+run = "pnpm --filter @workspace/draft-evaluator run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/draft-evaluator", "run", "build" ]
+publicDir = "artifacts/draft-evaluator/dist/public"
+serve = "static"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "20173"
+BASE_PATH = "/"
