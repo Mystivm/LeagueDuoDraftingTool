@@ -61,6 +61,8 @@ export interface RankOpts {
   weight: number; // 0..100, 100 = pure stats
   enabledMidKeys?: Set<number>; // ally pool filter; default = all
   enabledJgKeys?: Set<number>;
+  metaMidKeys?: Set<number>;    // restrict blind-pick meta pool to these enemy mids
+  metaJgKeys?: Set<number>;     // restrict blind-pick meta pool to these enemy junglers
 }
 
 /**
@@ -68,16 +70,23 @@ export interface RankOpts {
  * scoring is used (expected WR across the meta − polarization penalty).
  */
 export function rankDuos(opts: RankOpts): DuoBreakdown[] {
-  const { snap, enemyMidKey, enemyJgKey, mode, weight, enabledMidKeys, enabledJgKeys } = opts;
+  const { snap, enemyMidKey, enemyJgKey, mode, weight, enabledMidKeys, enabledJgKeys, metaMidKeys, metaJgKeys } = opts;
   const W = Math.max(0, Math.min(100, weight)) / 100;
   const blindMode = enemyMidKey === undefined && enemyJgKey === undefined;
 
-  // Meta enemy pools (used in blind mode): cid -> total sample size across ally champs.
+  // Meta enemy pools (used in blind mode): cid -> total sample size across ally champs,
+  // restricted to champions tagged as meta (matches the off-meta tag in the dropdowns).
   const metaEnemyMids = new Map<number, number>();
   const metaEnemyJgs = new Map<number, number>();
   if (blindMode) {
-    for (const m of Object.values(snap.mids)) for (const c of m.counterSame) metaEnemyMids.set(c.cid, (metaEnemyMids.get(c.cid) ?? 0) + c.n);
-    for (const j of Object.values(snap.jgs)) for (const c of j.counterSame) metaEnemyJgs.set(c.cid, (metaEnemyJgs.get(c.cid) ?? 0) + c.n);
+    for (const m of Object.values(snap.mids)) for (const c of m.counterSame) {
+      if (metaMidKeys && !metaMidKeys.has(c.cid)) continue;
+      metaEnemyMids.set(c.cid, (metaEnemyMids.get(c.cid) ?? 0) + c.n);
+    }
+    for (const j of Object.values(snap.jgs)) for (const c of j.counterSame) {
+      if (metaJgKeys && !metaJgKeys.has(c.cid)) continue;
+      metaEnemyJgs.set(c.cid, (metaEnemyJgs.get(c.cid) ?? 0) + c.n);
+    }
   }
 
   const out: DuoBreakdown[] = [];
@@ -248,7 +257,7 @@ function aggregateBlind(
   let wrNum = 0, wrDen = 0, d2Num = 0, d2Den = 0;
 
   for (const [cid, popularity] of metaPool.entries()) {
-    if (popularity < 100) continue; // tiny popularity → noise
+    // metaPool is already filtered to meta champs upstream — no extra threshold needed.
     const same = sameMap.get(cid);
     const cross = crossMap.get(cid);
     // Same-lane matchup is the dominant signal; cross-lane gives a secondary nudge.
@@ -288,3 +297,91 @@ function weightedStddev(parts: { v: number; w: number }[]): number {
   return d ? Math.sqrt(n / d) : 0;
 }
 function clamp(v: number, lo: number, hi: number) { return Math.max(lo, Math.min(hi, v)); }
+
+/* ============================================================
+ * Ban recommendations
+ * ============================================================
+ * For each meta enemy champion, compute the average Δ2 their pick imposes
+ * on the user's enabled ally pool. Most-negative Δ2 = biggest threat = ban.
+ * Same-lane matchup is weighted heaviest (1.0); cross-lane gets 0.4.
+ */
+
+export interface BanRecommendation {
+  cid: number;
+  lane: "mid" | "jg";
+  avgD2: number;        // most negative = worst for the user
+  avgVsWr: number;      // average winrate of our duos when this enemy is on the other team
+  worstAlly: { name: string; d2: number; lane: "mid" | "jg" } | null;
+  popularity: number;   // sum of n across our ally pages (proxy for how often you'll see them)
+}
+
+export interface BanOpts {
+  snap: Snapshot;
+  enabledMidKeys: Set<number>;
+  enabledJgKeys: Set<number>;
+  metaMidKeys?: Set<number>;
+  metaJgKeys?: Set<number>;
+  topN?: number;
+}
+
+export function recommendBans(opts: BanOpts): BanRecommendation[] {
+  const { snap, enabledMidKeys, enabledJgKeys, metaMidKeys, metaJgKeys, topN = 5 } = opts;
+
+  const enabledMids = ALLY_MIDS.filter(m => enabledMidKeys.has(m.key));
+  const enabledJgs = ALLY_JGS.filter(j => enabledJgKeys.has(j.key));
+  if (enabledMids.length === 0 || enabledJgs.length === 0) return [];
+
+  // Build the candidate enemy lists from our ally counter pages, restricted to meta.
+  const enemyMidPop = new Map<number, number>();
+  const enemyJgPop = new Map<number, number>();
+  for (const m of enabledMids) {
+    const ms = snap.mids[m.name]; if (!ms) continue;
+    for (const c of ms.counterSame)  { if (!metaMidKeys || metaMidKeys.has(c.cid)) enemyMidPop.set(c.cid, (enemyMidPop.get(c.cid) ?? 0) + c.n); }
+  }
+  for (const j of enabledJgs) {
+    const js = snap.jgs[j.name]; if (!js) continue;
+    for (const c of js.counterSame) { if (!metaJgKeys || metaJgKeys.has(c.cid)) enemyJgPop.set(c.cid, (enemyJgPop.get(c.cid) ?? 0) + c.n); }
+  }
+
+  const out: BanRecommendation[] = [];
+
+  // Enemy mids: damage assessed against enabled allies (same-lane mids weight 1.0, cross jg weight 0.4)
+  for (const [cid, popularity] of enemyMidPop.entries()) {
+    const samples: { name: string; lane: "mid" | "jg"; d2: number; vsWr: number; w: number }[] = [];
+    for (const m of enabledMids) {
+      const c = snap.mids[m.name]?.counterSame.find(x => x.cid === cid);
+      if (c) samples.push({ name: m.name, lane: "mid", d2: c.d2, vsWr: c.vsWr, w: 1.0 });
+    }
+    for (const j of enabledJgs) {
+      const c = snap.jgs[j.name]?.counterCross.find(x => x.cid === cid);
+      if (c) samples.push({ name: j.name, lane: "jg", d2: c.d2, vsWr: c.vsWr, w: 0.4 });
+    }
+    if (samples.length === 0) continue;
+    const avgD2 = weightedAvg(samples.map(s => ({ v: s.d2, w: s.w })));
+    const avgVsWr = weightedAvg(samples.map(s => ({ v: s.vsWr, w: s.w })));
+    const worst = samples.slice().sort((a, b) => a.d2 - b.d2)[0];
+    out.push({ cid, lane: "mid", avgD2, avgVsWr, worstAlly: { name: worst.name, d2: worst.d2, lane: worst.lane }, popularity });
+  }
+
+  // Enemy jgs: same logic, swap the weighting
+  for (const [cid, popularity] of enemyJgPop.entries()) {
+    const samples: { name: string; lane: "mid" | "jg"; d2: number; vsWr: number; w: number }[] = [];
+    for (const j of enabledJgs) {
+      const c = snap.jgs[j.name]?.counterSame.find(x => x.cid === cid);
+      if (c) samples.push({ name: j.name, lane: "jg", d2: c.d2, vsWr: c.vsWr, w: 1.0 });
+    }
+    for (const m of enabledMids) {
+      const c = snap.mids[m.name]?.counterCross.find(x => x.cid === cid);
+      if (c) samples.push({ name: m.name, lane: "mid", d2: c.d2, vsWr: c.vsWr, w: 0.4 });
+    }
+    if (samples.length === 0) continue;
+    const avgD2 = weightedAvg(samples.map(s => ({ v: s.d2, w: s.w })));
+    const avgVsWr = weightedAvg(samples.map(s => ({ v: s.vsWr, w: s.w })));
+    const worst = samples.slice().sort((a, b) => a.d2 - b.d2)[0];
+    out.push({ cid, lane: "jg", avgD2, avgVsWr, worstAlly: { name: worst.name, d2: worst.d2, lane: worst.lane }, popularity });
+  }
+
+  // Most negative avgD2 first = biggest ban target.
+  out.sort((a, b) => a.avgD2 - b.avgD2);
+  return out.slice(0, topN);
+}

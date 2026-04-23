@@ -6,7 +6,7 @@ import {
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
-import type { DDragonChamp } from "@/lib/lolalytics";
+import { getDDragonVersion, type DDragonChamp } from "@/lib/lolalytics";
 
 interface Props {
   label: string;
@@ -98,7 +98,7 @@ export function ChampIcon({ champ, size = 24 }: { champ: { id: string; name: str
   // ddragon champion square — small and reliable.
   return (
     <img
-      src={`https://ddragon.leagueoflegends.com/cdn/14.8.1/img/champion/${champ.id}.png`}
+      src={`https://ddragon.leagueoflegends.com/cdn/${getDDragonVersion()}/img/champion/${champ.id}.png`}
       alt={champ.name}
       width={size}
       height={size}

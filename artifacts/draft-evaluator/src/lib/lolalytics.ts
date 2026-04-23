@@ -42,8 +42,10 @@ const TIER = "emerald_plus";
 const QUEUE = "ranked";
 const REGION = "all";
 
-export async function fetchDDragonChampions(): Promise<Record<number, DDragonChamp>> {
-  // Find the latest patch from versions.json so the champ list stays fresh.
+let _ddragonVersion = "14.8.1";
+export function getDDragonVersion(): string { return _ddragonVersion; }
+
+export async function fetchDDragonChampions(): Promise<{ version: string; champs: Record<number, DDragonChamp> }> {
   let version = "14.8.1";
   try {
     const v = await fetch("https://ddragon.leagueoflegends.com/api/versions.json").then(r => r.json());
@@ -56,7 +58,8 @@ export async function fetchDDragonChampions(): Promise<Record<number, DDragonCha
   for (const ch of Object.values<any>(data.data)) {
     out[Number(ch.key)] = { key: ch.key, id: ch.id, name: ch.name };
   }
-  return out;
+  _ddragonVersion = version;
+  return { version, champs: out };
 }
 
 function counterUrl(slug: string, lane: "middle" | "jungle", vslane: "middle" | "jungle", patch: PatchValue) {
@@ -157,7 +160,7 @@ export function saveCache(c: CacheShape) {
   try { localStorage.setItem(CACHE_KEY, JSON.stringify(c)); } catch { /* quota */ }
 }
 
-const DD_KEY = "draft-evaluator/ddragon/v1";
+const DD_KEY = "draft-evaluator/ddragon/v2";
 const DD_TTL_MS = 1000 * 60 * 60 * 24; // 1 day
 
 export async function getChampDB(force = false): Promise<Record<number, DDragonChamp>> {
@@ -165,12 +168,15 @@ export async function getChampDB(force = false): Promise<Record<number, DDragonC
     try {
       const raw = localStorage.getItem(DD_KEY);
       if (raw) {
-        const obj = JSON.parse(raw) as { fetchedAt: number; data: Record<number, DDragonChamp> };
-        if (Date.now() - obj.fetchedAt < DD_TTL_MS) return obj.data;
+        const obj = JSON.parse(raw) as { fetchedAt: number; version: string; data: Record<number, DDragonChamp> };
+        if (Date.now() - obj.fetchedAt < DD_TTL_MS) {
+          _ddragonVersion = obj.version || _ddragonVersion;
+          return obj.data;
+        }
       }
     } catch { /* ignore */ }
   }
-  const data = await fetchDDragonChampions();
-  try { localStorage.setItem(DD_KEY, JSON.stringify({ fetchedAt: Date.now(), data })); } catch { /* ignore */ }
-  return data;
+  const { version, champs } = await fetchDDragonChampions();
+  try { localStorage.setItem(DD_KEY, JSON.stringify({ fetchedAt: Date.now(), version, data: champs })); } catch { /* ignore */ }
+  return champs;
 }
