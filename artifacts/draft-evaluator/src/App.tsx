@@ -9,15 +9,16 @@ import {
 } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useToast } from "@/hooks/use-toast";
-import { Loader2, RefreshCw, Swords, Database, Github } from "lucide-react";
+import { Loader2, RefreshCw, Swords, Database } from "lucide-react";
 import {
   fetchFullSnapshot, getChampDB, loadCache, saveCache,
   type DDragonChamp, type Snapshot,
 } from "@/lib/lolalytics";
-import { ALL_ALLIES, PATCHES, type PatchValue } from "@/lib/data";
+import { ALL_ALLIES, ALLY_MIDS, ALLY_JGS, PATCHES, type PatchValue } from "@/lib/data";
 import { rankDuos, type Mode } from "@/lib/score";
 import { EnemySelect } from "@/components/EnemySelect";
 import { DuoCard } from "@/components/DuoCard";
+import { cn } from "@/lib/utils";
 
 const queryClient = new QueryClient();
 
@@ -28,6 +29,24 @@ function Evaluator() {
   const [weight, setWeight] = useState(50); // 0=qual, 100=stats
   const [enemyMid, setEnemyMid] = useState<number | undefined>();
   const [enemyJg, setEnemyJg] = useState<number | undefined>();
+  const [enabledMids, setEnabledMids] = useState<Set<number>>(() => new Set(ALLY_MIDS.map(m => m.key)));
+  const [enabledJgs, setEnabledJgs]   = useState<Set<number>>(() => new Set(ALLY_JGS.map(j => j.key)));
+
+  const toggleAlly = (key: number, lane: "mid" | "jg") => {
+    if (lane === "mid") {
+      setEnabledMids(prev => {
+        const next = new Set(prev);
+        if (next.has(key)) next.delete(key); else next.add(key);
+        return next;
+      });
+    } else {
+      setEnabledJgs(prev => {
+        const next = new Set(prev);
+        if (next.has(key)) next.delete(key); else next.add(key);
+        return next;
+      });
+    }
+  };
 
   const [champDB, setChampDB] = useState<Record<number, DDragonChamp>>({});
   const [snapshots, setSnapshots] = useState<Partial<Record<PatchValue, Snapshot>>>({});
@@ -125,8 +144,10 @@ function Evaluator() {
 
   const duos = useMemo(() => {
     if (!snap) return [];
-    return rankDuos({ snap, enemyMidKey: enemyMid, enemyJgKey: enemyJg, mode, weight });
-  }, [snap, enemyMid, enemyJg, mode, weight]);
+    return rankDuos({ snap, enemyMidKey: enemyMid, enemyJgKey: enemyJg, mode, weight, enabledMidKeys: enabledMids, enabledJgKeys: enabledJgs });
+  }, [snap, enemyMid, enemyJg, mode, weight, enabledMids, enabledJgs]);
+
+  const blindMode = enemyMid === undefined && enemyJg === undefined;
 
   const fetchedLabel = snap?.fetchedAt
     ? `${new Date(snap.fetchedAt).toLocaleString()}`
@@ -227,21 +248,37 @@ function Evaluator() {
               </p>
             </Panel>
 
-            <Panel title="Ally Pool">
+            <Panel title="Ally Pool — click to toggle">
               <div className="grid grid-cols-2 gap-1.5 text-xs">
-                {ALL_ALLIES.map((c, i) => (
-                  <div key={c.key} className="flex items-center gap-2 px-2 py-1.5 rounded bg-card/50 border border-border/60">
-                    <span className="text-[10px] text-muted-foreground font-mono-num w-4">{i < 4 ? "M" : "J"}</span>
-                    {champDB[c.key] && (
-                      <img
-                        src={`https://ddragon.leagueoflegends.com/cdn/14.8.1/img/champion/${champDB[c.key].id}.png`}
-                        className="size-5 rounded ring-1 ring-border" alt={c.name}
-                      />
-                    )}
-                    <span>{c.name}</span>
-                  </div>
-                ))}
+                {ALL_ALLIES.map((c, i) => {
+                  const lane: "mid" | "jg" = i < 4 ? "mid" : "jg";
+                  const enabled = lane === "mid" ? enabledMids.has(c.key) : enabledJgs.has(c.key);
+                  return (
+                    <button
+                      key={c.key}
+                      onClick={() => toggleAlly(c.key, lane)}
+                      className={cn(
+                        "flex items-center gap-2 px-2 py-1.5 rounded border text-left hover-elevate active-elevate-2",
+                        enabled
+                          ? "bg-card/50 border-border/60"
+                          : "bg-muted/40 border-border/40 opacity-40 line-through"
+                      )}
+                    >
+                      <span className="text-[10px] text-muted-foreground font-mono-num w-4">{lane === "mid" ? "M" : "J"}</span>
+                      {champDB[c.key] && (
+                        <img
+                          src={`https://ddragon.leagueoflegends.com/cdn/14.8.1/img/champion/${champDB[c.key].id}.png`}
+                          className={cn("size-5 rounded ring-1 ring-border", !enabled && "grayscale")} alt={c.name}
+                        />
+                      )}
+                      <span>{c.name}</span>
+                    </button>
+                  );
+                })}
               </div>
+              {(enabledMids.size === 0 || enabledJgs.size === 0) && (
+                <p className="text-[11px] text-rose-400">You need at least 1 mid and 1 jungler enabled to see recommendations.</p>
+              )}
             </Panel>
           </aside>
 
@@ -259,15 +296,18 @@ function Evaluator() {
 
             {snap && (
               <>
-                <div className="flex items-baseline justify-between mb-4">
+                <div className="flex items-baseline justify-between mb-4 gap-3 flex-wrap">
                   <div>
-                    <h2 className="font-semibold text-lg">
-                      {enemyMid === undefined && enemyJg === undefined
-                        ? "All 16 duos · no enemy selected"
-                        : `${duos.length} ranked duos`}
+                    <h2 className="font-semibold text-lg flex items-center gap-2">
+                      {blindMode && (
+                        <span className="text-[11px] uppercase tracking-[0.2em] gold-text border border-primary/40 bg-primary/10 px-2 py-0.5 rounded">Blind Pick</span>
+                      )}
+                      {duos.length} ranked duo{duos.length !== 1 && "s"}
                     </h2>
-                    <p className="text-xs text-muted-foreground">
-                      Composite WR weights direct matchups (mid-mid, jg-jg) heaviest, cross-lane (mid-vs-jg, jg-vs-mid) lighter, plus team-page synergy.
+                    <p className="text-xs text-muted-foreground max-w-2xl">
+                      {blindMode
+                        ? "No enemy revealed. Ranking by meta-weighted expected winrate across every realistic enemy mid + jungler, minus a polarization penalty so duos with hard counters drop. Synergy and qualitative kit fit still factor in."
+                        : "Composite WR weights direct matchups (mid-mid, jg-jg) heaviest, cross-lane (mid-vs-jg, jg-vs-mid) lighter, plus team-page synergy."}
                     </p>
                   </div>
                 </div>

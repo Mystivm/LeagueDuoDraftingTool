@@ -1,8 +1,8 @@
-import { ChevronDown, AlertTriangle, Sword, Shield, Sparkles } from "lucide-react";
+import { ChevronDown, AlertTriangle, Sword, Shield, Sparkles, Eye, TrendingUp, TrendingDown } from "lucide-react";
 import { useState } from "react";
 import { Card } from "@/components/ui/card";
 import { ChampIcon } from "./EnemySelect";
-import type { DuoBreakdown } from "@/lib/score";
+import type { DuoBreakdown, BlindMatchup } from "@/lib/score";
 import type { DDragonChamp } from "@/lib/lolalytics";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -32,6 +32,12 @@ function d2Color(d2: number | undefined) {
   if (d2 >= -1) return "text-amber-300";
   return "text-rose-400";
 }
+function polarLabel(p: number) {
+  if (p < 1.5) return { label: "Stable",     tone: "text-emerald-400 border-emerald-400/40 bg-emerald-400/10" };
+  if (p < 2.5) return { label: "Balanced",   tone: "text-amber-300 border-amber-300/40 bg-amber-300/10" };
+  if (p < 3.5) return { label: "Volatile",   tone: "text-orange-400 border-orange-400/40 bg-orange-400/10" };
+  return         { label: "Polarizing", tone: "text-rose-400 border-rose-400/40 bg-rose-400/10" };
+}
 
 export function DuoCard({ duo, rank, champDB, enemyMidKey, enemyJgKey }: Props) {
   const [open, setOpen] = useState(rank === 1);
@@ -39,6 +45,7 @@ export function DuoCard({ duo, rank, champDB, enemyMidKey, enemyJgKey }: Props) 
   const jg = champDB[duo.jgKey];
   const eMid = enemyMidKey !== undefined ? champDB[enemyMidKey] : undefined;
   const eJg  = enemyJgKey !== undefined ? champDB[enemyJgKey] : undefined;
+  const isBlind = duo.blind !== undefined;
 
   const tier = rank === 1 ? "S+" : rank <= 3 ? "S" : rank <= 6 ? "A" : rank <= 10 ? "B" : "C";
   const tierTone = rank === 1 ? "gold-grad text-primary-foreground"
@@ -68,9 +75,15 @@ export function DuoCard({ duo, rank, champDB, enemyMidKey, enemyJgKey }: Props) 
           <div className="text-[11px] text-muted-foreground">#{rank} of recommendations</div>
         </div>
 
+        {isBlind && duo.blind && (
+          <div className="hidden md:flex">
+            <PolarChip polarization={duo.blind.polarization} />
+          </div>
+        )}
+
         <div className="hidden sm:flex flex-col items-end leading-tight">
           <div className={cn("font-mono-num text-lg font-semibold", wrColor(duo.combinedWr))}>{fmt(duo.combinedWr, 2)}%</div>
-          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">composite WR</div>
+          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">{isBlind ? "expected WR" : "composite WR"}</div>
         </div>
 
         <div className="hidden md:flex flex-col items-end leading-tight w-20">
@@ -101,34 +114,11 @@ export function DuoCard({ duo, rank, champDB, enemyMidKey, enemyJgKey }: Props) 
         <div className="border-t border-border/70 p-4 grid gap-4 md:grid-cols-2 bg-background/40">
           {/* Stats panel */}
           <div className="space-y-3">
-            <SectionLabel icon={<Sword className="size-3.5" />}>Matchup data — {duo.midName}/{duo.jgName} vs enemies</SectionLabel>
-
-            <div className="grid grid-cols-1 gap-2">
-              <MatchupRow
-                label={`${duo.midName} vs ${eMid?.name ?? "enemy mid"}`}
-                weight="primary"
-                stat={duo.midVsEnemyMid}
-                disabled={enemyMidKey === undefined}
-              />
-              <MatchupRow
-                label={`${duo.jgName} vs ${eJg?.name ?? "enemy jungler"}`}
-                weight="primary"
-                stat={duo.jgVsEnemyJg}
-                disabled={enemyJgKey === undefined}
-              />
-              <MatchupRow
-                label={`${duo.midName} vs ${eJg?.name ?? "enemy jungler"}`}
-                weight="cross"
-                stat={duo.midVsEnemyJg}
-                disabled={enemyJgKey === undefined}
-              />
-              <MatchupRow
-                label={`${duo.jgName} vs ${eMid?.name ?? "enemy mid"}`}
-                weight="cross"
-                stat={duo.jgVsEnemyMid}
-                disabled={enemyMidKey === undefined}
-              />
-            </div>
+            {isBlind && duo.blind ? (
+              <BlindStats duo={duo} champDB={champDB} />
+            ) : (
+              <EnemyAwareStats duo={duo} eMid={eMid} eJg={eJg} enemyMidKey={enemyMidKey} enemyJgKey={enemyJgKey} />
+            )}
 
             <SectionLabel icon={<Sparkles className="size-3.5" />}>Ally synergy — {duo.midName} + {duo.jgName}</SectionLabel>
             <SynergyBlock duo={duo} />
@@ -156,6 +146,94 @@ export function DuoCard({ duo, rank, champDB, enemyMidKey, enemyJgKey }: Props) 
         </div>
       )}
     </Card>
+  );
+}
+
+function EnemyAwareStats({ duo, eMid, eJg, enemyMidKey, enemyJgKey }: { duo: DuoBreakdown; eMid?: DDragonChamp; eJg?: DDragonChamp; enemyMidKey?: number; enemyJgKey?: number }) {
+  return (
+    <>
+      <SectionLabel icon={<Sword className="size-3.5" />}>Matchup data — {duo.midName}/{duo.jgName} vs enemies</SectionLabel>
+      <div className="grid grid-cols-1 gap-2">
+        <MatchupRow label={`${duo.midName} vs ${eMid?.name ?? "enemy mid"}`}     weight="primary" stat={duo.midVsEnemyMid} disabled={enemyMidKey === undefined} />
+        <MatchupRow label={`${duo.jgName} vs ${eJg?.name ?? "enemy jungler"}`}    weight="primary" stat={duo.jgVsEnemyJg}  disabled={enemyJgKey  === undefined} />
+        <MatchupRow label={`${duo.midName} vs ${eJg?.name ?? "enemy jungler"}`}   weight="cross"   stat={duo.midVsEnemyJg} disabled={enemyJgKey  === undefined} />
+        <MatchupRow label={`${duo.jgName} vs ${eMid?.name ?? "enemy mid"}`}        weight="cross"   stat={duo.jgVsEnemyMid} disabled={enemyMidKey === undefined} />
+      </div>
+    </>
+  );
+}
+
+function BlindStats({ duo, champDB }: { duo: DuoBreakdown; champDB: Record<number, DDragonChamp> }) {
+  const b = duo.blind!;
+  const polar = polarLabel(b.polarization);
+  return (
+    <>
+      <SectionLabel icon={<Eye className="size-3.5" />}>Blind-pick fitness — meta-weighted across {b.poolSize} matchups</SectionLabel>
+
+      <div className="grid grid-cols-3 gap-2">
+        <Stat label="Vs enemy mids" value={`${b.expectedWrVsMids.toFixed(2)}%`} tone={wrColor(b.expectedWrVsMids)} />
+        <Stat label="Vs enemy jgs"  value={`${b.expectedWrVsJgs.toFixed(2)}%`} tone={wrColor(b.expectedWrVsJgs)} />
+        <Stat label="Polarization"  value={`σ ${b.polarization.toFixed(2)}`}  tone={polar.tone.split(" ")[0]} extra={
+          <span className={cn("text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded border mt-0.5", polar.tone)}>{polar.label}</span>
+        } />
+      </div>
+
+      <SectionLabel icon={<TrendingDown className="size-3.5" />}>Worst matchups (avoid getting countered into)</SectionLabel>
+      <MatchupList rows={b.worstMatchups} champDB={champDB} kind="bad" />
+
+      <SectionLabel icon={<TrendingUp className="size-3.5" />}>Best matchups (free wins if they pick this)</SectionLabel>
+      <MatchupList rows={b.bestMatchups} champDB={champDB} kind="good" />
+    </>
+  );
+}
+
+function MatchupList({ rows, champDB, kind }: { rows: BlindMatchup[]; champDB: Record<number, DDragonChamp>; kind: "good" | "bad" }) {
+  if (rows.length === 0) return <div className="text-xs text-muted-foreground italic">No matchups with enough data.</div>;
+  return (
+    <div className="grid grid-cols-1 gap-1.5">
+      {rows.map(r => {
+        const champ = champDB[r.cid];
+        return (
+          <div key={`${r.lane}-${r.cid}`} className={cn("flex items-center gap-2 rounded border px-3 py-1.5 text-sm",
+            kind === "good" ? "border-emerald-400/30 bg-emerald-400/5" : "border-rose-400/30 bg-rose-400/5")}>
+            <ChampIcon champ={champ} size={22} />
+            <span className="truncate">{champ?.name ?? `#${r.cid}`}</span>
+            <span className="text-[10px] uppercase tracking-wider text-muted-foreground">{r.lane === "mid" ? "mid" : "jungle"}</span>
+            <div className="flex items-center gap-3 ml-auto shrink-0 font-mono-num">
+              <span className={cn("font-semibold", wrColor(r.vsWr))}>{r.vsWr.toFixed(2)}%</span>
+              <span className={cn("text-[11px]", d2Color(r.d2))}>Δ2 {fmtSigned(r.d2, 2)}</span>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function Stat({ label, value, tone, extra }: { label: string; value: string; tone?: string; extra?: React.ReactNode }) {
+  return (
+    <div className="rounded border border-border/60 bg-card/40 px-3 py-2 flex flex-col">
+      <span className="text-[10px] uppercase tracking-wider text-muted-foreground">{label}</span>
+      <span className={cn("font-mono-num text-base font-semibold", tone)}>{value}</span>
+      {extra}
+    </div>
+  );
+}
+
+function PolarChip({ polarization }: { polarization: number }) {
+  const p = polarLabel(polarization);
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className={cn("text-[10px] uppercase tracking-wider px-2 py-1 rounded border font-mono-num", p.tone)}>
+          {p.label} σ{polarization.toFixed(1)}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>
+        Polarization = standard deviation of Δ2 across the meta matchup pool.<br />
+        Lower = more consistent, fewer hard counters. Higher = boom-or-bust.
+      </TooltipContent>
+    </Tooltip>
   );
 }
 

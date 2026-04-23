@@ -3,62 +3,92 @@ import { ALLY_MIDS, ALLY_JGS, getQualitative } from "./data";
 
 export type Mode = "winrate" | "delta";
 
+export interface BlindMatchup {
+  cid: number;
+  lane: "mid" | "jg";
+  vsWr: number;
+  d2: number;
+  n: number;
+}
+
+export interface BlindBreakdown {
+  expectedWrVsMids: number;
+  expectedWrVsJgs: number;
+  expectedWr: number;     // weighted average across both enemy lanes
+  expectedD2: number;
+  polarization: number;   // n-weighted stddev of per-matchup Δ2 across the meta pool
+  worstMatchups: BlindMatchup[];
+  bestMatchups: BlindMatchup[];
+  poolSize: number;
+}
+
 export interface DuoBreakdown {
   midName: string;
   jgName: string;
   midKey: number;
   jgKey: number;
 
-  // Matchup numbers (vs picked enemies). Each can be undefined if no data.
   midVsEnemyMid?: { vsWr: number; d2: number; n: number };
   jgVsEnemyJg?: { vsWr: number; d2: number; n: number };
   midVsEnemyJg?: { vsWr: number; d2: number; n: number };
   jgVsEnemyMid?: { vsWr: number; d2: number; n: number };
 
-  // Synergy from BOTH sources (mid's team page lookup of jg, and jg's team page lookup of mid)
   synFromMid?: { wr: number; d2: number; n: number };
   synFromJg?: { wr: number; d2: number; n: number };
   synAvg?: { wr: number; d2: number; n: number };
 
-  // Composite ally pair winrate (combining the 4 enemy matchups + base champion winrates)
   combinedWr: number;
   combinedDelta: number;
 
-  // Final ranking score
   statsScore: number;
   qualScore: number;
   finalScore: number;
 
   qualDescription: string;
   doubleCountered: boolean;
+
+  blind?: BlindBreakdown; // populated when no enemy is selected (blind-pick mode)
 }
 
 const findCE = (arr: CounterEntry[], cid: number) => arr.find(c => c.cid === cid);
 const findSE = (arr: SynergyEntry[], cid: number) => arr.find(s => s.cid === cid);
 
-/**
- * Build the ranked list of duos for a given enemy selection.
- * Excludes ally champions that the enemy picked (allies cannot be on both teams).
- *
- * weight (0..100): 100 = pure stats, 0 = pure qualitative.
- */
-export function rankDuos(opts: {
+export interface RankOpts {
   snap: Snapshot;
   enemyMidKey?: number;
   enemyJgKey?: number;
   mode: Mode;
-  weight: number;
-}): DuoBreakdown[] {
-  const { snap, enemyMidKey, enemyJgKey, mode, weight } = opts;
+  weight: number; // 0..100, 100 = pure stats
+  enabledMidKeys?: Set<number>; // ally pool filter; default = all
+  enabledJgKeys?: Set<number>;
+}
+
+/**
+ * Build the ranked list of duos. When neither enemy is selected, blind-pick
+ * scoring is used (expected WR across the meta − polarization penalty).
+ */
+export function rankDuos(opts: RankOpts): DuoBreakdown[] {
+  const { snap, enemyMidKey, enemyJgKey, mode, weight, enabledMidKeys, enabledJgKeys } = opts;
   const W = Math.max(0, Math.min(100, weight)) / 100;
+  const blindMode = enemyMidKey === undefined && enemyJgKey === undefined;
+
+  // Meta enemy pools (used in blind mode): cid -> total sample size across ally champs.
+  const metaEnemyMids = new Map<number, number>();
+  const metaEnemyJgs = new Map<number, number>();
+  if (blindMode) {
+    for (const m of Object.values(snap.mids)) for (const c of m.counterSame) metaEnemyMids.set(c.cid, (metaEnemyMids.get(c.cid) ?? 0) + c.n);
+    for (const j of Object.values(snap.jgs)) for (const c of j.counterSame) metaEnemyJgs.set(c.cid, (metaEnemyJgs.get(c.cid) ?? 0) + c.n);
+  }
 
   const out: DuoBreakdown[] = [];
   for (const m of ALLY_MIDS) {
-    if (enemyMidKey === m.key || enemyJgKey === m.key) continue; // mirror exclusion
+    if (enabledMidKeys && !enabledMidKeys.has(m.key)) continue;
+    if (enemyMidKey === m.key || enemyJgKey === m.key) continue;
     const ms = snap.mids[m.name];
     if (!ms) continue;
 
     for (const j of ALLY_JGS) {
+      if (enabledJgKeys && !enabledJgKeys.has(j.key)) continue;
       if (enemyMidKey === j.key || enemyJgKey === j.key) continue;
       const js = snap.jgs[j.name];
       if (!js) continue;
@@ -70,25 +100,11 @@ export function rankDuos(opts: {
         qualDescription: "", doubleCountered: false,
       };
 
-      // matchups
-      if (enemyMidKey !== undefined) {
-        const a = findCE(ms.counterSame, enemyMidKey);
-        const b = findCE(js.counterCross, enemyMidKey);
-        if (a) d.midVsEnemyMid = { vsWr: a.vsWr, d2: a.d2, n: a.n };
-        if (b) d.jgVsEnemyMid = { vsWr: b.vsWr, d2: b.d2, n: b.n };
-      }
-      if (enemyJgKey !== undefined) {
-        const a = findCE(js.counterSame, enemyJgKey);
-        const b = findCE(ms.counterCross, enemyJgKey);
-        if (a) d.jgVsEnemyJg = { vsWr: a.vsWr, d2: a.d2, n: a.n };
-        if (b) d.midVsEnemyJg = { vsWr: b.vsWr, d2: b.d2, n: b.n };
-      }
-
-      // synergies (both sources)
+      // ===== Synergy is computed in both modes (independent of enemies) =====
       const sFromMid = findSE(ms.synergyOther, j.key);
       const sFromJg = findSE(js.synergyOther, m.key);
       if (sFromMid) d.synFromMid = { wr: sFromMid.wr, d2: sFromMid.d2, n: sFromMid.n };
-      if (sFromJg) d.synFromJg = { wr: sFromJg.wr, d2: sFromJg.d2, n: sFromJg.n };
+      if (sFromJg)  d.synFromJg  = { wr: sFromJg.wr,  d2: sFromJg.d2,  n: sFromJg.n  };
       if (sFromMid && sFromJg) {
         const totalN = sFromMid.n + sFromJg.n || 1;
         d.synAvg = {
@@ -96,62 +112,113 @@ export function rankDuos(opts: {
           d2: (sFromMid.d2 * sFromMid.n + sFromJg.d2 * sFromJg.n) / totalN,
           n: totalN,
         };
-      } else if (sFromMid) {
-        d.synAvg = { ...sFromMid };
-      } else if (sFromJg) {
-        d.synAvg = { ...sFromJg };
-      }
-
-      // ----- Combined Winrate / Delta -----
-      // Heavy weight on direct matchups (mid-vs-mid, jg-vs-jg) and synergy.
-      // Lighter weight on cross-lane matchups (mid-vs-jg, jg-vs-mid).
-      // Anchor to base champion winrates when no data.
-      const wrParts: { v: number; w: number }[] = [];
-      const d2Parts: { v: number; w: number }[] = [];
+      } else if (sFromMid) d.synAvg = { ...sFromMid };
+      else if (sFromJg)  d.synAvg = { ...sFromJg };
 
       const baseMidWr = ms.champWr || 50;
       const baseJgWr  = js.champWr || 50;
-
-      // direct matchups (weight 1.0 each)
-      if (d.midVsEnemyMid) { wrParts.push({ v: d.midVsEnemyMid.vsWr, w: 1.0 }); d2Parts.push({ v: d.midVsEnemyMid.d2, w: 1.0 }); }
-      else if (enemyMidKey !== undefined) wrParts.push({ v: baseMidWr, w: 0.5 });
-
-      if (d.jgVsEnemyJg)  { wrParts.push({ v: d.jgVsEnemyJg.vsWr,  w: 1.0 }); d2Parts.push({ v: d.jgVsEnemyJg.d2,  w: 1.0 }); }
-      else if (enemyJgKey !== undefined) wrParts.push({ v: baseJgWr, w: 0.5 });
-
-      // cross matchups (weight 0.4 each — user wants these to count less)
-      if (d.midVsEnemyJg) { wrParts.push({ v: d.midVsEnemyJg.vsWr, w: 0.4 }); d2Parts.push({ v: d.midVsEnemyJg.d2, w: 0.4 }); }
-      if (d.jgVsEnemyMid) { wrParts.push({ v: d.jgVsEnemyMid.vsWr, w: 0.4 }); d2Parts.push({ v: d.jgVsEnemyMid.d2, w: 0.4 }); }
-
-      // synergy boost (weight 0.7)
-      if (d.synAvg) { wrParts.push({ v: d.synAvg.wr, w: 0.7 }); d2Parts.push({ v: d.synAvg.d2, w: 0.7 }); }
-
-      // anchor with base champ winrates (light)
-      wrParts.push({ v: (baseMidWr + baseJgWr) / 2, w: 0.3 });
-
-      d.combinedWr = weightedAvg(wrParts);
-      d.combinedDelta = d2Parts.length ? weightedAvg(d2Parts) : 0;
-
-      // ----- Stats score (0..100) -----
-      const statsRaw = mode === "winrate"
-        ? d.combinedWr            // ~45..55
-        : 50 + d.combinedDelta;   // d2 typically -5..+5 — center it on 50
-      d.statsScore = clamp((statsRaw - 42) * (100 / 16), 0, 100); // map ~42-58 -> 0-100
-
-      // ----- Qualitative -----
       const q = getQualitative(m.name, j.name);
       d.qualScore = q.score;
       d.qualDescription = q.description;
 
-      d.finalScore = W * d.statsScore + (1 - W) * d.qualScore;
+      if (blindMode) {
+        // ============= BLIND PICK PATH =============
+        // Per-enemy duo expected WR/d2 across the meta pool, then aggregate weighted by popularity.
+        const midSide = aggregateBlind(metaEnemyMids, ms.counterSame, js.counterCross, "mid");
+        const jgSide  = aggregateBlind(metaEnemyJgs,  js.counterSame, ms.counterCross, "jg");
 
-      // double-counter warning: both ally champs losing notably to an enemy pick
-      const losses: number[] = [];
-      if (d.midVsEnemyMid && d.midVsEnemyMid.d2 <= -1.5) losses.push(1);
-      if (d.jgVsEnemyMid && d.jgVsEnemyMid.d2 <= -1.5) losses.push(1);
-      if (d.midVsEnemyJg && d.midVsEnemyJg.d2 <= -1.5) losses.push(1);
-      if (d.jgVsEnemyJg && d.jgVsEnemyJg.d2 <= -1.5) losses.push(1);
-      d.doubleCountered = losses.length >= 2;
+        // Combine the two enemy-lane expectations (equal weight).
+        const expectedWr = (midSide.expectedWr + jgSide.expectedWr) / 2;
+        const expectedD2 = (midSide.expectedD2 + jgSide.expectedD2) / 2;
+
+        // Pool stddev across all considered matchups (both enemy lanes), weighted by popularity.
+        const allDeltas = [...midSide.deltas, ...jgSide.deltas];
+        const polarization = weightedStddev(allDeltas);
+        const poolSize = midSide.entries.length + jgSide.entries.length;
+
+        // Worst / best matchups (pull from both lanes, sort by d2)
+        const sorted = [...midSide.entries, ...jgSide.entries]
+          .filter(e => e.n >= 200) // ignore tiny samples
+          .sort((a, b) => a.d2 - b.d2);
+        const worstMatchups = sorted.slice(0, 3);
+        const bestMatchups = sorted.slice(-3).reverse();
+
+        const blind: BlindBreakdown = {
+          expectedWrVsMids: midSide.expectedWr,
+          expectedWrVsJgs: jgSide.expectedWr,
+          expectedWr,
+          expectedD2,
+          polarization,
+          worstMatchups,
+          bestMatchups,
+          poolSize,
+        };
+        d.blind = blind;
+
+        // Composite WR / delta surfaced on the row (also incorporates synergy + base WR anchor).
+        const wrParts: { v: number; w: number }[] = [
+          { v: expectedWr, w: 1.6 },
+          { v: (baseMidWr + baseJgWr) / 2, w: 0.3 },
+        ];
+        const d2Parts: { v: number; w: number }[] = [{ v: expectedD2, w: 1.6 }];
+        if (d.synAvg) { wrParts.push({ v: d.synAvg.wr, w: 0.7 }); d2Parts.push({ v: d.synAvg.d2, w: 0.7 }); }
+        d.combinedWr = weightedAvg(wrParts);
+        d.combinedDelta = weightedAvg(d2Parts);
+
+        // Stats score: penalize polarization. Lambda 0.5 d2-units per stddev.
+        const penalty = 0.5 * polarization;
+        const statsRaw = mode === "winrate"
+          ? d.combinedWr - penalty
+          : 50 + d.combinedDelta - penalty;
+        d.statsScore = clamp((statsRaw - 42) * (100 / 16), 0, 100);
+
+        d.finalScore = W * d.statsScore + (1 - W) * d.qualScore;
+        d.doubleCountered = false;
+      } else {
+        // ============= ENEMY-AWARE PATH (unchanged behavior) =============
+        if (enemyMidKey !== undefined) {
+          const a = findCE(ms.counterSame,  enemyMidKey);
+          const b = findCE(js.counterCross, enemyMidKey);
+          if (a) d.midVsEnemyMid = { vsWr: a.vsWr, d2: a.d2, n: a.n };
+          if (b) d.jgVsEnemyMid  = { vsWr: b.vsWr, d2: b.d2, n: b.n };
+        }
+        if (enemyJgKey !== undefined) {
+          const a = findCE(js.counterSame,  enemyJgKey);
+          const b = findCE(ms.counterCross, enemyJgKey);
+          if (a) d.jgVsEnemyJg  = { vsWr: a.vsWr, d2: a.d2, n: a.n };
+          if (b) d.midVsEnemyJg = { vsWr: b.vsWr, d2: b.d2, n: b.n };
+        }
+
+        const wrParts: { v: number; w: number }[] = [];
+        const d2Parts: { v: number; w: number }[] = [];
+
+        if (d.midVsEnemyMid) { wrParts.push({ v: d.midVsEnemyMid.vsWr, w: 1.0 }); d2Parts.push({ v: d.midVsEnemyMid.d2, w: 1.0 }); }
+        else if (enemyMidKey !== undefined) wrParts.push({ v: baseMidWr, w: 0.5 });
+
+        if (d.jgVsEnemyJg)  { wrParts.push({ v: d.jgVsEnemyJg.vsWr,  w: 1.0 }); d2Parts.push({ v: d.jgVsEnemyJg.d2,  w: 1.0 }); }
+        else if (enemyJgKey !== undefined) wrParts.push({ v: baseJgWr, w: 0.5 });
+
+        if (d.midVsEnemyJg) { wrParts.push({ v: d.midVsEnemyJg.vsWr, w: 0.4 }); d2Parts.push({ v: d.midVsEnemyJg.d2, w: 0.4 }); }
+        if (d.jgVsEnemyMid) { wrParts.push({ v: d.jgVsEnemyMid.vsWr, w: 0.4 }); d2Parts.push({ v: d.jgVsEnemyMid.d2, w: 0.4 }); }
+
+        if (d.synAvg) { wrParts.push({ v: d.synAvg.wr, w: 0.7 }); d2Parts.push({ v: d.synAvg.d2, w: 0.7 }); }
+        wrParts.push({ v: (baseMidWr + baseJgWr) / 2, w: 0.3 });
+
+        d.combinedWr = weightedAvg(wrParts);
+        d.combinedDelta = d2Parts.length ? weightedAvg(d2Parts) : 0;
+
+        const statsRaw = mode === "winrate" ? d.combinedWr : 50 + d.combinedDelta;
+        d.statsScore = clamp((statsRaw - 42) * (100 / 16), 0, 100);
+
+        d.finalScore = W * d.statsScore + (1 - W) * d.qualScore;
+
+        const losses: number[] = [];
+        if (d.midVsEnemyMid && d.midVsEnemyMid.d2 <= -1.5) losses.push(1);
+        if (d.jgVsEnemyMid  && d.jgVsEnemyMid.d2  <= -1.5) losses.push(1);
+        if (d.midVsEnemyJg  && d.midVsEnemyJg.d2  <= -1.5) losses.push(1);
+        if (d.jgVsEnemyJg   && d.jgVsEnemyJg.d2   <= -1.5) losses.push(1);
+        d.doubleCountered = losses.length >= 2;
+      }
 
       out.push(d);
     }
@@ -161,9 +228,63 @@ export function rankDuos(opts: {
   return out;
 }
 
+/**
+ * For each enemy in `metaPool`, compute the duo's expected WR/Δ2 against that enemy
+ * (heavy weight on same-lane matchup, light weight on cross-lane), then aggregate
+ * weighted by enemy popularity. Returns aggregate plus per-enemy entries for
+ * polarization analysis and best/worst lookup.
+ */
+function aggregateBlind(
+  metaPool: Map<number, number>,
+  sameLaneCounters: CounterEntry[],
+  crossLaneCounters: CounterEntry[],
+  laneTag: "mid" | "jg",
+) {
+  const sameMap = new Map(sameLaneCounters.map(c => [c.cid, c]));
+  const crossMap = new Map(crossLaneCounters.map(c => [c.cid, c]));
+
+  const entries: BlindMatchup[] = [];
+  const deltas: { v: number; w: number }[] = [];
+  let wrNum = 0, wrDen = 0, d2Num = 0, d2Den = 0;
+
+  for (const [cid, popularity] of metaPool.entries()) {
+    if (popularity < 100) continue; // tiny popularity → noise
+    const same = sameMap.get(cid);
+    const cross = crossMap.get(cid);
+    // Same-lane matchup is the dominant signal; cross-lane gives a secondary nudge.
+    const wrParts: { v: number; w: number }[] = [];
+    const dParts: { v: number; w: number }[] = [];
+    if (same)  { wrParts.push({ v: same.vsWr,  w: 1.0 }); dParts.push({ v: same.d2,  w: 1.0 }); }
+    if (cross) { wrParts.push({ v: cross.vsWr, w: 0.4 }); dParts.push({ v: cross.d2, w: 0.4 }); }
+    if (wrParts.length === 0) continue;
+    const duoVsX_wr = weightedAvg(wrParts);
+    const duoVsX_d2 = weightedAvg(dParts);
+
+    wrNum += duoVsX_wr * popularity; wrDen += popularity;
+    d2Num += duoVsX_d2 * popularity; d2Den += popularity;
+
+    deltas.push({ v: duoVsX_d2, w: popularity });
+    entries.push({ cid, lane: laneTag, vsWr: duoVsX_wr, d2: duoVsX_d2, n: popularity });
+  }
+
+  return {
+    expectedWr: wrDen ? wrNum / wrDen : 50,
+    expectedD2: d2Den ? d2Num / d2Den : 0,
+    deltas,
+    entries,
+  };
+}
+
 function weightedAvg(parts: { v: number; w: number }[]): number {
   let n = 0, d = 0;
   for (const p of parts) { n += p.v * p.w; d += p.w; }
   return d ? n / d : 0;
+}
+function weightedStddev(parts: { v: number; w: number }[]): number {
+  if (parts.length === 0) return 0;
+  const mean = weightedAvg(parts);
+  let n = 0, d = 0;
+  for (const p of parts) { n += p.w * (p.v - mean) ** 2; d += p.w; }
+  return d ? Math.sqrt(n / d) : 0;
 }
 function clamp(v: number, lo: number, hi: number) { return Math.max(lo, Math.min(hi, v)); }
