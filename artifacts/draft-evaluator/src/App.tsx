@@ -15,7 +15,7 @@ import {
   type DDragonChamp, type Snapshot,
 } from "@/lib/lolalytics";
 import { ALL_ALLIES, ALLY_MIDS, ALLY_JGS, PATCHES, type PatchValue } from "@/lib/data";
-import { rankDuos, recommendBans, type Mode, type BanRecommendation } from "@/lib/score";
+import { rankDuos, type Mode } from "@/lib/score";
 import { EnemySelect } from "@/components/EnemySelect";
 import { DuoCard } from "@/components/DuoCard";
 import { cn } from "@/lib/utils";
@@ -148,11 +148,6 @@ function Evaluator() {
   }, [snap, enemyMid, enemyJg, mode, weight, enabledMids, enabledJgs, metaMid, metaJg]);
 
   const blindMode = enemyMid === undefined && enemyJg === undefined;
-
-  const bans = useMemo<BanRecommendation[]>(() => {
-    if (!snap || !blindMode) return [];
-    return recommendBans({ snap, enabledMidKeys: enabledMids, enabledJgKeys: enabledJgs, metaMidKeys: metaMid, metaJgKeys: metaJg, topN: 5 });
-  }, [snap, blindMode, enabledMids, enabledJgs, metaMid, metaJg]);
 
   const fetchedLabel = snap?.fetchedAt
     ? `${new Date(snap.fetchedAt).toLocaleString()}`
@@ -317,10 +312,6 @@ function Evaluator() {
                   </div>
                 </div>
 
-                {blindMode && bans.length > 0 && (
-                  <BanPanel bans={bans} champDB={champDB} />
-                )}
-
                 <div className="space-y-2">
                   {duos.map((d, i) => (
                     <DuoCard
@@ -359,55 +350,6 @@ function Panel({ title, children }: { title: string; children: React.ReactNode }
         <h3 className="text-[11px] uppercase tracking-[0.2em] gold-text font-semibold">{title}</h3>
       </div>
       <div className="p-4 space-y-3">{children}</div>
-    </div>
-  );
-}
-
-function BanPanel({ bans, champDB }: { bans: BanRecommendation[]; champDB: Record<number, DDragonChamp> }) {
-  return (
-    <div className="panel-clip bg-card border border-card-border mb-4">
-      <div className="px-4 py-2.5 border-b border-border/70 bg-background/40 flex items-center justify-between gap-3">
-        <h3 className="text-[11px] uppercase tracking-[0.2em] gold-text font-semibold">Suggested Bans · vs your enabled ally pool</h3>
-        <span className="text-[10px] uppercase tracking-wider text-muted-foreground">meta only · sorted by threat</span>
-      </div>
-      <div className="p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
-        {bans.map((b, i) => {
-          const champ = champDB[b.cid];
-          const tone = i === 0 ? "border-rose-400/60 bg-rose-400/10" : i <= 1 ? "border-orange-400/40 bg-orange-400/5" : "border-border/60 bg-card/40";
-          return (
-            <div key={`${b.lane}-${b.cid}`} className={cn("rounded border p-2.5 flex flex-col gap-1.5", tone)}>
-              <div className="flex items-center gap-2">
-                <span className="font-mono-num text-xs text-muted-foreground w-4">#{i + 1}</span>
-                {champ && (
-                  <img
-                    src={`https://ddragon.leagueoflegends.com/cdn/${getDDragonVersion()}/img/champion/${champ.id}.png`}
-                    className="size-7 rounded ring-1 ring-border" alt={champ.name}
-                  />
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className="text-sm font-semibold truncate">{champ?.name ?? `#${b.cid}`}</div>
-                  <div className="text-[10px] uppercase tracking-wider text-muted-foreground">{b.lane === "mid" ? "mid lane" : "jungle"}</div>
-                </div>
-              </div>
-              <div className="flex items-baseline justify-between font-mono-num">
-                <span className="text-[10px] uppercase tracking-wider text-muted-foreground">avg Δ2</span>
-                <span className={cn("text-base font-bold", b.avgD2 <= -3 ? "text-rose-400" : b.avgD2 <= -1.5 ? "text-orange-400" : "text-amber-300")}>
-                  {b.avgD2.toFixed(2)}
-                </span>
-              </div>
-              {b.worstAlly && (
-                <div className="text-[11px] text-muted-foreground">
-                  Worst into <span className="text-foreground/90">{b.worstAlly.name}</span>
-                  <span className="font-mono-num text-rose-400 ml-1">{b.worstAlly.d2.toFixed(2)}</span>
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-      <div className="px-4 py-2 border-t border-border/70 text-[11px] text-muted-foreground">
-        Threat = average Δ2 these enemy picks impose on your duos (same-lane matchup weighted heaviest, cross-lane lighter). Banning #1 removes the biggest cumulative pain across your enabled pool.
-      </div>
     </div>
   );
 }

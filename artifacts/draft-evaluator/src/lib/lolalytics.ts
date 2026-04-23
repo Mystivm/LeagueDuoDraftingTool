@@ -42,24 +42,18 @@ const TIER = "emerald_plus";
 const QUEUE = "ranked";
 const REGION = "all";
 
-let _ddragonVersion = "14.8.1";
-export function getDDragonVersion(): string { return _ddragonVersion; }
+const DDRAGON_VERSION = "16.8.1";
+export function getDDragonVersion(): string { return DDRAGON_VERSION; }
 
 export async function fetchDDragonChampions(): Promise<{ version: string; champs: Record<number, DDragonChamp> }> {
-  let version = "14.8.1";
-  try {
-    const v = await fetch("https://ddragon.leagueoflegends.com/api/versions.json").then(r => r.json());
-    if (Array.isArray(v) && typeof v[0] === "string") version = v[0];
-  } catch { /* keep fallback */ }
   const data = await fetch(
-    `https://ddragon.leagueoflegends.com/cdn/${version}/data/en_US/champion.json`
+    `https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VERSION}/data/en_US/champion.json`
   ).then(r => r.json());
   const out: Record<number, DDragonChamp> = {};
   for (const ch of Object.values<any>(data.data)) {
     out[Number(ch.key)] = { key: ch.key, id: ch.id, name: ch.name };
   }
-  _ddragonVersion = version;
-  return { version, champs: out };
+  return { version: DDRAGON_VERSION, champs: out };
 }
 
 function counterUrl(slug: string, lane: "middle" | "jungle", vslane: "middle" | "jungle", patch: PatchValue) {
@@ -160,7 +154,7 @@ export function saveCache(c: CacheShape) {
   try { localStorage.setItem(CACHE_KEY, JSON.stringify(c)); } catch { /* quota */ }
 }
 
-const DD_KEY = "draft-evaluator/ddragon/v2";
+const DD_KEY = "draft-evaluator/ddragon/v3";
 const DD_TTL_MS = 1000 * 60 * 60 * 24; // 1 day
 
 export async function getChampDB(force = false): Promise<Record<number, DDragonChamp>> {
