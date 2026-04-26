@@ -15,9 +15,10 @@ import {
   type DDragonChamp, type Snapshot,
 } from "@/lib/lolalytics";
 import { ALL_ALLIES, ALLY_MIDS, ALLY_JGS, PATCHES, type PatchValue } from "@/lib/data";
-import { rankDuos, type Mode } from "@/lib/score";
+import { rankDuos, rankSolo, type Mode } from "@/lib/score";
 import { EnemySelect } from "@/components/EnemySelect";
 import { DuoCard } from "@/components/DuoCard";
+import { SoloLanePanel } from "@/components/SoloLanePanel";
 import { cn } from "@/lib/utils";
 
 const queryClient = new QueryClient();
@@ -148,6 +149,16 @@ function Evaluator() {
   }, [snap, enemyMid, enemyJg, mode, weight, enabledMids, enabledJgs, metaMid, metaJg]);
 
   const blindMode = enemyMid === undefined && enemyJg === undefined;
+
+  const soloMids = useMemo(() => {
+    if (!snap || enemyMid === undefined) return [];
+    return rankSolo({ snap, enemyKey: enemyMid, lane: "mid", enabledKeys: enabledMids, mode });
+  }, [snap, enemyMid, enabledMids, mode]);
+
+  const soloJgs = useMemo(() => {
+    if (!snap || enemyJg === undefined) return [];
+    return rankSolo({ snap, enemyKey: enemyJg, lane: "jg", enabledKeys: enabledJgs, mode });
+  }, [snap, enemyJg, enabledJgs, mode]);
 
   const fetchedLabel = snap?.fetchedAt
     ? `${new Date(snap.fetchedAt).toLocaleString()}`
@@ -311,6 +322,32 @@ function Evaluator() {
                     </p>
                   </div>
                 </div>
+
+                {!blindMode && (enemyMid !== undefined || enemyJg !== undefined) && (
+                  <div className="mb-4 grid gap-3 md:grid-cols-2">
+                    {enemyMid !== undefined && (
+                      <SoloLanePanel
+                        lane="mid"
+                        enemyKey={enemyMid}
+                        picks={soloMids}
+                        champDB={champDB}
+                        mode={mode}
+                      />
+                    )}
+                    {enemyJg !== undefined && (
+                      <SoloLanePanel
+                        lane="jg"
+                        enemyKey={enemyJg}
+                        picks={soloJgs}
+                        champDB={champDB}
+                        mode={mode}
+                      />
+                    )}
+                    <p className="md:col-span-2 text-[11px] text-muted-foreground -mt-1">
+                      Solo-lane view ignores cross-lane data and synergies — useful when your mid and jungle are playing independently and just want pure 1v1 matchup data.
+                    </p>
+                  </div>
+                )}
 
                 <div className="space-y-2">
                   {duos.map((d, i) => (

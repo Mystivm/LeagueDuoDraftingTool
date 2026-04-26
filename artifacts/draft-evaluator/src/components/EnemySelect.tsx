@@ -74,7 +74,7 @@ export function EnemySelect({ label, candidates, champDB, value, onChange, metaK
                       className="gap-2"
                     >
                       <Check className={cn("size-4", value === it.key ? "opacity-100 text-primary" : "opacity-0")} />
-                      <ChampIcon champ={{ key: String(it.key), id: it.id, name: it.name }} />
+                      <ChampIcon champ={{ id: it.id, name: it.name }} />
                       <span>{it.name}</span>
                       {!isMeta && (
                         <span className="ml-auto text-[10px] uppercase tracking-wider text-muted-foreground border border-border rounded px-1.5 py-0.5">

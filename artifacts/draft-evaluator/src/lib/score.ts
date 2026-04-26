@@ -299,6 +299,57 @@ function weightedStddev(parts: { v: number; w: number }[]): number {
 function clamp(v: number, lo: number, hi: number) { return Math.max(lo, Math.min(hi, v)); }
 
 /* ============================================================
+ * Solo-lane direct matchup ranker
+ * ============================================================
+ * For when the mid and jungle are playing independently of each other.
+ * Ranks the enabled ally pool against the chosen enemy *in the same lane only*
+ * (no cross-lane, no synergy). Pure 1v1 counter data.
+ */
+
+export interface SoloPick {
+  key: number;
+  name: string;
+  vsWr: number;
+  d2: number;
+  n: number;
+  baseWr: number;
+}
+
+export interface SoloOpts {
+  snap: Snapshot;
+  enemyKey: number;
+  lane: "mid" | "jg";
+  enabledKeys: Set<number>;
+  mode: Mode;
+}
+
+export function rankSolo(opts: SoloOpts): SoloPick[] {
+  const { snap, enemyKey, lane, enabledKeys, mode } = opts;
+  const allies = lane === "mid" ? ALLY_MIDS : ALLY_JGS;
+  const src = lane === "mid" ? snap.mids : snap.jgs;
+  const out: SoloPick[] = [];
+
+  for (const a of allies) {
+    if (!enabledKeys.has(a.key)) continue;
+    if (a.key === enemyKey) continue;
+    const page = src[a.name];
+    if (!page) continue;
+    const c = page.counterSame.find(x => x.cid === enemyKey);
+    if (!c) continue;
+    out.push({
+      key: a.key,
+      name: a.name,
+      vsWr: c.vsWr,
+      d2: c.d2,
+      n: c.n,
+      baseWr: page.champWr || 50,
+    });
+  }
+  out.sort((a, b) => mode === "winrate" ? b.vsWr - a.vsWr : b.d2 - a.d2);
+  return out;
+}
+
+/* ============================================================
  * Ban recommendations
  * ============================================================
  * For each meta enemy champion, compute the average Δ2 their pick imposes

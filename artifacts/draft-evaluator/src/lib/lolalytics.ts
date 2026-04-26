@@ -163,8 +163,7 @@ export async function getChampDB(force = false): Promise<Record<number, DDragonC
       const raw = localStorage.getItem(DD_KEY);
       if (raw) {
         const obj = JSON.parse(raw) as { fetchedAt: number; version: string; data: Record<number, DDragonChamp> };
-        if (Date.now() - obj.fetchedAt < DD_TTL_MS) {
-          _ddragonVersion = obj.version || _ddragonVersion;
+        if (Date.now() - obj.fetchedAt < DD_TTL_MS && obj.version === DDRAGON_VERSION) {
           return obj.data;
         }
       }
