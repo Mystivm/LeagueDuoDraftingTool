@@ -2,8 +2,9 @@ import { ChevronDown, AlertTriangle, Sword, Shield, Sparkles, Eye, TrendingUp, T
 import { useState } from "react";
 import { Card } from "@/components/ui/card";
 import { ChampIcon } from "./EnemySelect";
-import type { DuoBreakdown, BlindMatchup } from "@/lib/score";
+import type { DuoBreakdown, BlindMatchup, FullDraftMatchup } from "@/lib/score";
 import type { DDragonChamp } from "@/lib/lolalytics";
+import { LANE_LABEL } from "@/lib/lolalytics";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
@@ -46,6 +47,7 @@ export function DuoCard({ duo, rank, champDB, enemyMidKey, enemyJgKey }: Props) 
   const eMid = enemyMidKey !== undefined ? champDB[enemyMidKey] : undefined;
   const eJg  = enemyJgKey !== undefined ? champDB[enemyJgKey] : undefined;
   const isBlind = duo.blind !== undefined;
+  const isFullDraft = duo.fullDraft !== undefined;
 
   const tier = rank === 1 ? "S+" : rank <= 3 ? "S" : rank <= 6 ? "A" : rank <= 10 ? "B" : "C";
   const tierTone = rank === 1 ? "gold-grad text-primary-foreground"
@@ -116,6 +118,8 @@ export function DuoCard({ duo, rank, champDB, enemyMidKey, enemyJgKey }: Props) 
           <div className="space-y-3">
             {isBlind && duo.blind ? (
               <BlindStats duo={duo} champDB={champDB} />
+            ) : isFullDraft && duo.fullDraft ? (
+              <FullDraftStats duo={duo} champDB={champDB} />
             ) : (
               <EnemyAwareStats duo={duo} eMid={eMid} eJg={eJg} enemyMidKey={enemyMidKey} enemyJgKey={enemyJgKey} />
             )}
@@ -184,6 +188,75 @@ function BlindStats({ duo, champDB }: { duo: DuoBreakdown; champDB: Record<numbe
       <SectionLabel icon={<TrendingUp className="size-3.5" />}>Best matchups (free wins if they pick this)</SectionLabel>
       <MatchupList rows={b.bestMatchups} champDB={champDB} kind="good" />
     </>
+  );
+}
+
+function FullDraftStats({ duo, champDB }: { duo: DuoBreakdown; champDB: Record<number, DDragonChamp> }) {
+  const f = duo.fullDraft!;
+  // Sort matchups by lane importance descending so the heaviest signals show first.
+  const ordered = [...f.matchups].sort((a, b) => b.laneWeight - a.laneWeight);
+  return (
+    <>
+      <SectionLabel icon={<Sword className="size-3.5" />}>
+        Full draft matchups — duo vs {ordered.length} enemy {ordered.length === 1 ? "lane" : "lanes"}
+      </SectionLabel>
+      <div className="grid grid-cols-2 gap-2">
+        <Stat label="Expected duo WR" value={`${f.expectedWr.toFixed(2)}%`} tone={wrColor(f.expectedWr)} />
+        <Stat label="Expected Δ2" value={fmtSigned(f.expectedD2, 2)} tone={d2Color(f.expectedD2)} />
+      </div>
+      <div className="grid grid-cols-1 gap-1.5">
+        {ordered.map(m => (
+          <FullDraftRow key={m.enemyLane} m={m} duo={duo} champDB={champDB} />
+        ))}
+      </div>
+    </>
+  );
+}
+
+function FullDraftRow({ m, duo, champDB }: { m: FullDraftMatchup; duo: DuoBreakdown; champDB: Record<number, DDragonChamp> }) {
+  const enemy = champDB[m.enemyCid];
+  return (
+    <div className="rounded border border-border/60 bg-card/40 px-3 py-2">
+      <div className="flex items-center gap-2">
+        <ChampIcon champ={enemy} size={22} />
+        <span className="text-sm truncate">{enemy?.name ?? `#${m.enemyCid}`}</span>
+        <span className="text-[10px] uppercase tracking-wider text-muted-foreground">{LANE_LABEL[m.enemyLane]}</span>
+        <span className="text-[10px] font-mono-num text-primary/80 ml-auto">w{m.laneWeight.toFixed(2)}</span>
+      </div>
+      <div className="grid grid-cols-2 gap-x-4 gap-y-0.5 mt-1.5 text-[11px] font-mono-num">
+        <SideRow label={duo.midName} stat={m.midSide} />
+        <SideRow label={duo.jgName}  stat={m.jgSide} />
+      </div>
+      {m.duoVsWr !== undefined && (
+        <div className="flex items-center justify-between mt-1.5 pt-1.5 border-t border-border/50 text-[11px] font-mono-num">
+          <span className="text-muted-foreground uppercase tracking-wider text-[10px]">Duo avg</span>
+          <span className="flex items-center gap-3">
+            <span className={cn("font-semibold", wrColor(m.duoVsWr))}>{m.duoVsWr.toFixed(2)}%</span>
+            <span className={cn(d2Color(m.duoD2))}>Δ2 {fmtSigned(m.duoD2, 2)}</span>
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SideRow({ label, stat }: { label: string; stat?: { vsWr: number; d2: number; n: number } }) {
+  if (!stat) {
+    return (
+      <div className="flex items-center justify-between text-muted-foreground/60">
+        <span className="truncate">{label}</span>
+        <span>—</span>
+      </div>
+    );
+  }
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <span className="truncate text-foreground/80">{label}</span>
+      <span className="flex items-center gap-2 shrink-0">
+        <span className={cn(wrColor(stat.vsWr))}>{stat.vsWr.toFixed(2)}%</span>
+        <span className={cn("text-[10px]", d2Color(stat.d2))}>Δ{fmtSigned(stat.d2, 1)}</span>
+      </span>
+    </div>
   );
 }
 

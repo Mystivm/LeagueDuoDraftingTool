@@ -31,6 +31,9 @@ function Evaluator() {
   const [mode, setMode] = useState<Mode>("winrate");
   const [weight, setWeight] = useState(50); // 0=qual, 100=stats
   const [viewMode, setViewMode] = useState<"mid" | "duo" | "jg">("duo");
+  // When true in DUO view, expose enemy dropdowns for top/adc/sup as well and
+  // score using FULL_DRAFT_LANE_WEIGHTS across all 5 enemy lanes.
+  const [fullDraft, setFullDraft] = useState(false);
   // Solo modes use per-lane enemy slots (top, jungle, middle, bottom, support).
   // Duo mode uses the same `middle` and `jungle` slots, so picks transfer when toggling modes.
   const [enemiesByLane, setEnemiesByLane] = useState<Partial<Record<EnemyLane, number>>>({});
@@ -150,10 +153,22 @@ function Evaluator() {
 
   const duos = useMemo(() => {
     if (!snap) return [];
-    return rankDuos({ snap, enemyMidKey: enemyMid, enemyJgKey: enemyJg, mode, weight, enabledMidKeys: enabledMids, enabledJgKeys: enabledJgs, metaMidKeys: metaMid, metaJgKeys: metaJg });
-  }, [snap, enemyMid, enemyJg, mode, weight, enabledMids, enabledJgs, metaMid, metaJg]);
+    return rankDuos({
+      snap,
+      enemyMidKey: enemyMid,
+      enemyJgKey: enemyJg,
+      mode, weight,
+      enabledMidKeys: enabledMids,
+      enabledJgKeys: enabledJgs,
+      metaMidKeys: metaMid,
+      metaJgKeys: metaJg,
+      fullDraft,
+      enemiesByLane,
+    });
+  }, [snap, enemyMid, enemyJg, mode, weight, enabledMids, enabledJgs, metaMid, metaJg, fullDraft, enemiesByLane]);
 
-  const blindMode = enemyMid === undefined && enemyJg === undefined;
+  const anyEnemyPicked = ENEMY_LANES.some(l => enemiesByLane[l] !== undefined);
+  const blindMode = fullDraft ? !anyEnemyPicked : (enemyMid === undefined && enemyJg === undefined);
 
   const soloMids = useMemo(() => {
     if (!snap || enemyMid === undefined) return [];
@@ -219,25 +234,68 @@ function Evaluator() {
             <Panel title="Enemy Selection">
               {viewMode === "duo" ? (
                 <>
-                  <EnemySelect
-                    label="Enemy mid"
-                    candidates={midCandidates}
-                    champDB={champDB}
-                    value={enemyMid}
-                    onChange={setEnemyMid}
-                    metaKeys={metaMid}
-                  />
-                  <EnemySelect
-                    label="Enemy jungle"
-                    candidates={jgCandidates}
-                    champDB={champDB}
-                    value={enemyJg}
-                    onChange={setEnemyJg}
-                    metaKeys={metaJg}
-                  />
-                  <p className="text-[11px] text-muted-foreground leading-relaxed">
-                    Choose either or both. If you pick an enemy that's also in your ally pool, that ally is removed from recommendations.
-                  </p>
+                  {/* Full-draft toggle (DUO mode only) */}
+                  <div className="flex items-center justify-between gap-2 rounded border border-border/60 bg-card/40 px-2.5 py-2">
+                    <div className="flex flex-col leading-tight">
+                      <span className="text-[11px] uppercase tracking-[0.18em] text-muted-foreground">Full Draft</span>
+                      <span className="text-[10px] text-muted-foreground/80">Add top · adc · sup enemies</span>
+                    </div>
+                    <button
+                      onClick={() => setFullDraft(v => !v)}
+                      className={cn(
+                        "relative inline-flex h-5 w-9 shrink-0 rounded-full border transition-colors hover-elevate active-elevate-2",
+                        fullDraft ? "gold-grad border-primary/50" : "bg-muted border-border/60",
+                      )}
+                      role="switch"
+                      aria-checked={fullDraft}
+                    >
+                      <span className={cn(
+                        "absolute top-0.5 size-3.5 rounded-full bg-background shadow transition-transform",
+                        fullDraft ? "translate-x-[18px]" : "translate-x-0.5",
+                      )} />
+                    </button>
+                  </div>
+
+                  {fullDraft ? (
+                    <>
+                      {ENEMY_LANES.map(lane => (
+                        <EnemySelect
+                          key={lane}
+                          label={`Enemy ${LANE_LABEL[lane].toLowerCase()}`}
+                          candidates={candidatesByLane[lane]}
+                          champDB={champDB}
+                          value={enemiesByLane[lane]}
+                          onChange={(k) => setEnemyForLane(lane, k)}
+                          metaKeys={metaByLane[lane]}
+                        />
+                      ))}
+                      <p className="text-[11px] text-muted-foreground leading-relaxed">
+                        Each duo's expected WR is averaged across all picked enemies, weighted: <span className="text-foreground/90">Mid = Jg (1.0) &gt; Top = Sup (0.4) &gt; ADC (0.25)</span>.
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <EnemySelect
+                        label="Enemy mid"
+                        candidates={midCandidates}
+                        champDB={champDB}
+                        value={enemyMid}
+                        onChange={setEnemyMid}
+                        metaKeys={metaMid}
+                      />
+                      <EnemySelect
+                        label="Enemy jungle"
+                        candidates={jgCandidates}
+                        champDB={champDB}
+                        value={enemyJg}
+                        onChange={setEnemyJg}
+                        metaKeys={metaJg}
+                      />
+                      <p className="text-[11px] text-muted-foreground leading-relaxed">
+                        Choose either or both. If you pick an enemy that's also in your ally pool, that ally is removed from recommendations.
+                      </p>
+                    </>
+                  )}
                 </>
               ) : (
                 <>
@@ -378,17 +436,22 @@ function Evaluator() {
                           {blindMode && (
                             <span className="text-[11px] uppercase tracking-[0.2em] gold-text border border-primary/40 bg-primary/10 px-2 py-0.5 rounded">Blind Pick</span>
                           )}
+                          {fullDraft && !blindMode && (
+                            <span className="text-[11px] uppercase tracking-[0.2em] text-primary border border-primary/40 bg-primary/10 px-2 py-0.5 rounded">Full Draft</span>
+                          )}
                           {duos.length} ranked duo{duos.length !== 1 && "s"}
                         </h2>
                         <p className="text-xs text-muted-foreground max-w-2xl">
                           {blindMode
                             ? "No enemy revealed. Ranking by meta-weighted expected winrate across every realistic enemy mid + jungler, minus a polarization penalty so duos with hard counters drop. Synergy and qualitative kit fit still factor in."
-                            : "Composite WR weights direct matchups (mid-mid, jg-jg) heaviest, cross-lane (mid-vs-jg, jg-vs-mid) lighter, plus team-page synergy."}
+                            : fullDraft
+                              ? "Each duo is scored by averaging the mid and jungle picks' matchups against every chosen enemy, with lane importance weighting (Mid = Jg > Top = Sup > ADC). Synergy and base WR still factor in."
+                              : "Composite WR weights direct matchups (mid-mid, jg-jg) heaviest, cross-lane (mid-vs-jg, jg-vs-mid) lighter, plus team-page synergy."}
                         </p>
                       </div>
                     </div>
 
-                    {!blindMode && (enemyMid !== undefined || enemyJg !== undefined) && (
+                    {!blindMode && !fullDraft && (enemyMid !== undefined || enemyJg !== undefined) && (
                       <div className="mb-4 grid gap-3 md:grid-cols-2">
                         {enemyMid !== undefined && (
                           <SoloLanePanel lane="mid" enemyKey={enemyMid} picks={soloMids} champDB={champDB} mode={mode} />

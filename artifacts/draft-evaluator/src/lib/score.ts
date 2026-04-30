@@ -1,4 +1,4 @@
-import type { Snapshot, CounterEntry, SynergyEntry, EnemyLane } from "./lolalytics";
+import { ENEMY_LANES, type Snapshot, type CounterEntry, type SynergyEntry, type EnemyLane } from "./lolalytics";
 import { ALLY_MIDS, ALLY_JGS, getQualitative } from "./data";
 
 export type Mode = "winrate" | "delta";
@@ -20,6 +20,24 @@ export interface BlindBreakdown {
   worstMatchups: BlindMatchup[];
   bestMatchups: BlindMatchup[];
   poolSize: number;
+}
+
+export interface FullDraftMatchup {
+  enemyLane: EnemyLane;
+  enemyCid: number;
+  laneWeight: number;          // FULL_DRAFT_LANE_WEIGHTS[enemyLane]
+  midSide?: { vsWr: number; d2: number; n: number };
+  jgSide?: { vsWr: number; d2: number; n: number };
+  /** Combined (mid + jg side equally weighted) WR/Δ2 of the duo vs this enemy. */
+  duoVsWr?: number;
+  duoD2?: number;
+}
+
+export interface FullDraftBreakdown {
+  matchups: FullDraftMatchup[];     // one per picked enemy lane
+  expectedWr: number;               // lane-weighted expected duo WR
+  expectedD2: number;
+  totalLaneWeight: number;          // sum of weights actually used (data found)
 }
 
 export interface DuoBreakdown {
@@ -47,11 +65,24 @@ export interface DuoBreakdown {
   qualDescription: string;
   doubleCountered: boolean;
 
-  blind?: BlindBreakdown; // populated when no enemy is selected (blind-pick mode)
+  blind?: BlindBreakdown;            // populated when no enemy is selected (blind-pick mode)
+  fullDraft?: FullDraftBreakdown;    // populated when fullDraft mode is on AND ≥1 enemy is picked
 }
 
 const findCE = (arr: CounterEntry[], cid: number) => arr.find(c => c.cid === cid);
 const findSE = (arr: SynergyEntry[], cid: number) => arr.find(s => s.cid === cid);
+
+/**
+ * Lane-importance weights for FULL DRAFT mode (when all 5 enemies may be picked).
+ * mid = jg dominate (the duo's two lanes), top = sup secondary, adc smallest.
+ */
+export const FULL_DRAFT_LANE_WEIGHTS: Record<EnemyLane, number> = {
+  middle: 1.0,
+  jungle: 1.0,
+  top: 0.4,
+  support: 0.4,
+  bottom: 0.25,
+};
 
 export interface RankOpts {
   snap: Snapshot;
@@ -63,6 +94,10 @@ export interface RankOpts {
   enabledJgKeys?: Set<number>;
   metaMidKeys?: Set<number>;    // restrict blind-pick meta pool to these enemy mids
   metaJgKeys?: Set<number>;     // restrict blind-pick meta pool to these enemy junglers
+  /** When true, score against all 5 enemy lanes via FULL_DRAFT_LANE_WEIGHTS. */
+  fullDraft?: boolean;
+  /** Required when fullDraft = true. Sparse map of enemy picks per lane. */
+  enemiesByLane?: Partial<Record<EnemyLane, number>>;
 }
 
 /**
@@ -72,7 +107,17 @@ export interface RankOpts {
 export function rankDuos(opts: RankOpts): DuoBreakdown[] {
   const { snap, enemyMidKey, enemyJgKey, mode, weight, enabledMidKeys, enabledJgKeys, metaMidKeys, metaJgKeys } = opts;
   const W = Math.max(0, Math.min(100, weight)) / 100;
-  const blindMode = enemyMidKey === undefined && enemyJgKey === undefined;
+  const enemiesByLane = opts.enemiesByLane ?? {};
+  const pickedLanes = ENEMY_LANES.filter(l => enemiesByLane[l] !== undefined);
+  const fullDraftActive = !!opts.fullDraft && pickedLanes.length > 0;
+  // In Full Draft mode the picked-keys set covers all 5 enemy lanes; otherwise
+  // fall back to the legacy mid/jg keys.
+  const enemyKeySet = new Set<number>(
+    fullDraftActive
+      ? pickedLanes.map(l => enemiesByLane[l]!).filter((k): k is number => typeof k === "number")
+      : [enemyMidKey, enemyJgKey].filter((k): k is number => typeof k === "number"),
+  );
+  const blindMode = !fullDraftActive && enemyMidKey === undefined && enemyJgKey === undefined;
 
   // Meta enemy pools (used in blind mode): cid -> total sample size across ally champs,
   // restricted to champions tagged as meta (matches the off-meta tag in the dropdowns).
@@ -92,13 +137,13 @@ export function rankDuos(opts: RankOpts): DuoBreakdown[] {
   const out: DuoBreakdown[] = [];
   for (const m of ALLY_MIDS) {
     if (enabledMidKeys && !enabledMidKeys.has(m.key)) continue;
-    if (enemyMidKey === m.key || enemyJgKey === m.key) continue;
+    if (enemyKeySet.has(m.key)) continue;
     const ms = snap.mids[m.name];
     if (!ms) continue;
 
     for (const j of ALLY_JGS) {
       if (enabledJgKeys && !enabledJgKeys.has(j.key)) continue;
-      if (enemyMidKey === j.key || enemyJgKey === j.key) continue;
+      if (enemyKeySet.has(j.key)) continue;
       const js = snap.jgs[j.name];
       if (!js) continue;
 
@@ -130,7 +175,66 @@ export function rankDuos(opts: RankOpts): DuoBreakdown[] {
       d.qualScore = q.score;
       d.qualDescription = q.description;
 
-      if (blindMode) {
+      if (fullDraftActive) {
+        // ============= FULL DRAFT PATH =============
+        // For each picked enemy lane, pull both the mid champion's matchup vs that
+        // enemy (from countersByLane[lane]) and the jg champion's matchup vs that
+        // enemy. Combine the two sides equally to get a duo-vs-enemy WR/Δ2, then
+        // aggregate across enemy lanes weighted by FULL_DRAFT_LANE_WEIGHTS.
+        const matchups: FullDraftMatchup[] = [];
+        let aggWrNum = 0, aggWrDen = 0, aggD2Num = 0, aggD2Den = 0;
+        const wrParts: { v: number; w: number }[] = [];
+        const d2Parts: { v: number; w: number }[] = [];
+        const losses: number[] = [];
+
+        for (const lane of pickedLanes) {
+          const cid = enemiesByLane[lane]!;
+          const lw = FULL_DRAFT_LANE_WEIGHTS[lane];
+          const midRow = ms.countersByLane[lane]?.find(c => c.cid === cid);
+          const jgRow  = js.countersByLane[lane]?.find(c => c.cid === cid);
+          const entry: FullDraftMatchup = { enemyLane: lane, enemyCid: cid, laneWeight: lw };
+          if (midRow) entry.midSide = { vsWr: midRow.vsWr, d2: midRow.d2, n: midRow.n };
+          if (jgRow)  entry.jgSide  = { vsWr: jgRow.vsWr,  d2: jgRow.d2,  n: jgRow.n };
+
+          const sides: { wr: number; d2: number }[] = [];
+          if (midRow) sides.push({ wr: midRow.vsWr, d2: midRow.d2 });
+          if (jgRow)  sides.push({ wr: jgRow.vsWr,  d2: jgRow.d2  });
+          if (sides.length > 0) {
+            const duoWr = sides.reduce((s, x) => s + x.wr, 0) / sides.length;
+            const duoD2 = sides.reduce((s, x) => s + x.d2, 0) / sides.length;
+            entry.duoVsWr = duoWr;
+            entry.duoD2 = duoD2;
+            aggWrNum += duoWr * lw; aggWrDen += lw;
+            aggD2Num += duoD2 * lw; aggD2Den += lw;
+            wrParts.push({ v: duoWr, w: lw });
+            d2Parts.push({ v: duoD2, w: lw });
+            // Hard counter detection: weight the threshold by lane importance —
+            // a primary-lane Δ2 ≤ -1.5 is much more concerning than off-lane.
+            if (duoD2 <= -1.5 && lw >= 0.6) losses.push(1);
+          }
+          matchups.push(entry);
+        }
+
+        const expectedWr = aggWrDen ? aggWrNum / aggWrDen : (baseMidWr + baseJgWr) / 2;
+        const expectedD2 = aggD2Den ? aggD2Num / aggD2Den : 0;
+        d.fullDraft = {
+          matchups,
+          expectedWr,
+          expectedD2,
+          totalLaneWeight: aggWrDen,
+        };
+
+        if (d.synAvg) { wrParts.push({ v: d.synAvg.wr, w: 0.7 }); d2Parts.push({ v: d.synAvg.d2, w: 0.7 }); }
+        wrParts.push({ v: (baseMidWr + baseJgWr) / 2, w: 0.3 });
+
+        d.combinedWr = weightedAvg(wrParts);
+        d.combinedDelta = d2Parts.length ? weightedAvg(d2Parts) : 0;
+
+        const statsRaw = mode === "winrate" ? d.combinedWr : 50 + d.combinedDelta;
+        d.statsScore = clamp((statsRaw - 42) * (100 / 16), 0, 100);
+        d.finalScore = W * d.statsScore + (1 - W) * d.qualScore;
+        d.doubleCountered = losses.length >= 2;
+      } else if (blindMode) {
         // ============= BLIND PICK PATH =============
         // Per-enemy duo expected WR/d2 across the meta pool, then aggregate weighted by popularity.
         const midSide = aggregateBlind(metaEnemyMids, ms.counterSame, js.counterCross, "mid");
