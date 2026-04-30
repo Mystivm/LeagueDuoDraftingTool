@@ -1,4 +1,4 @@
-import type { Snapshot, CounterEntry, SynergyEntry } from "./lolalytics";
+import type { Snapshot, CounterEntry, SynergyEntry, EnemyLane } from "./lolalytics";
 import { ALLY_MIDS, ALLY_JGS, getQualitative } from "./data";
 
 export type Mode = "winrate" | "delta";
@@ -435,4 +435,149 @@ export function recommendBans(opts: BanOpts): BanRecommendation[] {
   // Most negative avgD2 first = biggest ban target.
   out.sort((a, b) => a.avgD2 - b.avgD2);
   return out.slice(0, topN);
+}
+
+/* ============================================================
+ * Solo-mode multi-role ranker
+ * ============================================================
+ * For when a single player (mid OR jg) is solo-queueing and wants the best
+ * pick across up to 5 enemy picks (one per role). Uses lane weights to bias
+ * toward the matchups that matter most for that role.
+ *
+ * Mid lane priority (own lane > nearby > far): mid > jg ≥ top > sup > adc.
+ * Jg priority (own lane > flexes > backline): jg > mid = top > sup > adc.
+ */
+
+export const MID_LANE_WEIGHTS: Record<EnemyLane, number> = {
+  middle: 1.0,
+  jungle: 0.6,
+  top: 0.5,
+  support: 0.25,
+  bottom: 0.15,
+};
+export const JG_LANE_WEIGHTS: Record<EnemyLane, number> = {
+  jungle: 1.0,
+  middle: 0.6,
+  top: 0.6,
+  support: 0.3,
+  bottom: 0.2,
+};
+
+export interface SoloMatchup {
+  enemyLane: EnemyLane;
+  enemyCid: number;
+  vsWr: number;
+  d2: number;
+  n: number;
+  laneWeight: number;
+}
+
+export interface SoloRanking {
+  key: number;
+  name: string;
+  baseWr: number;
+
+  /** Set when at least one enemy is picked. */
+  matchups: SoloMatchup[];
+  /** Lane-weighted expected WR vs the picked enemies. */
+  expectedWr: number;
+  /** Lane-weighted expected Δ2 vs the picked enemies. */
+  expectedD2: number;
+  /** Sum of lane weights × sample size — confidence proxy. */
+  confidence: number;
+
+  /** Set in blind mode (no enemies picked) — expected WR across same-lane meta pool. */
+  blindExpectedWr?: number;
+  blindExpectedD2?: number;
+  blindPolarization?: number;
+  /** Bottom and top 3 same-lane matchups against meta pool, blind mode only. */
+  blindWorst?: { cid: number; vsWr: number; d2: number; n: number }[];
+  blindBest?: { cid: number; vsWr: number; d2: number; n: number }[];
+
+  /** Composite score 0-100 for sort ranking. */
+  score: number;
+}
+
+export interface SoloModeOpts {
+  snap: Snapshot;
+  lane: "mid" | "jg";
+  enemies: Partial<Record<EnemyLane, number>>; // sparse; up to 5 keys
+  enabledKeys: Set<number>;
+  mode: Mode;
+  /** Same-lane meta pool, used for blind-pick expected WR (when no enemies picked). */
+  metaSameLane?: Set<number>;
+}
+
+export function rankSoloMode(opts: SoloModeOpts): SoloRanking[] {
+  const { snap, lane, enemies, enabledKeys, mode, metaSameLane } = opts;
+  const allies = lane === "mid" ? ALLY_MIDS : ALLY_JGS;
+  const src = lane === "mid" ? snap.mids : snap.jgs;
+  const ownLane: EnemyLane = lane === "mid" ? "middle" : "jungle";
+  const weights = lane === "mid" ? MID_LANE_WEIGHTS : JG_LANE_WEIGHTS;
+
+  const pickedEntries = (Object.entries(enemies) as [EnemyLane, number | undefined][])
+    .filter((e): e is [EnemyLane, number] => typeof e[1] === "number");
+  const blind = pickedEntries.length === 0;
+
+  const out: SoloRanking[] = [];
+  for (const a of allies) {
+    if (!enabledKeys.has(a.key)) continue;
+    // Drop ally if it matches any enemy pick on its own lane
+    if (pickedEntries.some(([_, cid]) => cid === a.key)) continue;
+    const page = src[a.name];
+    if (!page) continue;
+
+    const matchups: SoloMatchup[] = [];
+    let wrNum = 0, wrDen = 0, d2Num = 0, d2Den = 0, conf = 0;
+
+    for (const [enemyLane, cid] of pickedEntries) {
+      const c = page.countersByLane[enemyLane]?.find(x => x.cid === cid);
+      if (!c) continue;
+      const w = weights[enemyLane];
+      matchups.push({ enemyLane, enemyCid: cid, vsWr: c.vsWr, d2: c.d2, n: c.n, laneWeight: w });
+      wrNum += c.vsWr * w; wrDen += w;
+      d2Num += c.d2 * w;  d2Den += w;
+      conf += w * c.n;
+    }
+
+    const expectedWr = wrDen ? wrNum / wrDen : page.champWr || 50;
+    const expectedD2 = d2Den ? d2Num / d2Den : 0;
+
+    const r: SoloRanking = {
+      key: a.key,
+      name: a.name,
+      baseWr: page.champWr || 50,
+      matchups,
+      expectedWr,
+      expectedD2,
+      confidence: conf,
+      score: 0,
+    };
+
+    if (blind) {
+      const same = page.countersByLane[ownLane] ?? [];
+      const filtered = metaSameLane ? same.filter(c => metaSameLane.has(c.cid)) : same;
+      const popWeighted = filtered.map(c => ({ v: c.vsWr, w: c.n }));
+      const d2Weighted = filtered.map(c => ({ v: c.d2, w: c.n }));
+      const bWr = weightedAvg(popWeighted) || page.champWr || 50;
+      const bD2 = weightedAvg(d2Weighted);
+      const pol = weightedStddev(d2Weighted);
+      const usable = filtered.filter(c => c.n >= 200).slice().sort((x, y) => x.d2 - y.d2);
+      r.blindExpectedWr = bWr;
+      r.blindExpectedD2 = bD2;
+      r.blindPolarization = pol;
+      r.blindWorst = usable.slice(0, 3).map(c => ({ cid: c.cid, vsWr: c.vsWr, d2: c.d2, n: c.n }));
+      r.blindBest = usable.slice(-3).reverse().map(c => ({ cid: c.cid, vsWr: c.vsWr, d2: c.d2, n: c.n }));
+
+      const raw = mode === "winrate" ? bWr - 0.4 * pol : 50 + bD2 - 0.4 * pol;
+      r.score = clamp((raw - 42) * (100 / 16), 0, 100);
+    } else {
+      const raw = mode === "winrate" ? expectedWr : 50 + expectedD2;
+      r.score = clamp((raw - 42) * (100 / 16), 0, 100);
+    }
+
+    out.push(r);
+  }
+  out.sort((a, b) => b.score - a.score);
+  return out;
 }

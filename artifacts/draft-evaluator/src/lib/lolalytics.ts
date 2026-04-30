@@ -19,10 +19,23 @@ export interface SynergyEntry {
   n: number;
 }
 
+/** Lolalytics lane names. */
+export type EnemyLane = "top" | "jungle" | "middle" | "bottom" | "support";
+export const ENEMY_LANES: EnemyLane[] = ["top", "jungle", "middle", "bottom", "support"];
+export const LANE_LABEL: Record<EnemyLane, string> = {
+  top: "Top",
+  jungle: "Jungle",
+  middle: "Mid",
+  bottom: "ADC",
+  support: "Support",
+};
+
 export interface ChampPatchSnapshot {
-  // counters in the SAME lane (e.g. Azir vs every enemy mid)
+  /** counter entries keyed by which enemy lane was queried (vslane). Includes own lane. */
+  countersByLane: Record<EnemyLane, CounterEntry[]>;
+  /** counters in the SAME lane — alias for countersByLane[ownLane], kept for back-compat. */
   counterSame: CounterEntry[];
-  // counters in the CROSS lane (e.g. Azir mid vs every enemy jungler)
+  /** counters in the CROSS lane (mid<->jungle) — kept for back-compat with duo logic. */
   counterCross: CounterEntry[];
   // synergies with allies in the OTHER lane
   // (for a mid champ: with every jungler; for a jungler: with every mid)
@@ -56,7 +69,7 @@ export async function fetchDDragonChampions(): Promise<{ version: string; champs
   return { version: DDRAGON_VERSION, champs: out };
 }
 
-function counterUrl(slug: string, lane: "middle" | "jungle", vslane: "middle" | "jungle", patch: PatchValue) {
+function counterUrl(slug: string, lane: "middle" | "jungle", vslane: EnemyLane, patch: PatchValue) {
   return `https://a1.lolalytics.com/mega/?ep=counter&v=1&patch=${patch}&c=${slug}&lane=${lane}&vslane=${vslane}&tier=${TIER}&queue=${QUEUE}&region=${REGION}`;
 }
 function teamUrl(slug: string, lane: "middle" | "jungle", patch: PatchValue) {
@@ -85,22 +98,33 @@ function parseTeamSynergy(json: any, otherLane: "middle" | "jungle"): SynergyEnt
   }));
 }
 
-/** Fetch everything for one ally champion in one patch. */
+/** Fetch everything for one ally champion in one patch — counters vs all 5 enemy lanes + synergy. */
 export async function fetchChampSnapshot(
   slug: string,
   lane: "middle" | "jungle",
   patch: PatchValue,
 ): Promise<ChampPatchSnapshot> {
   const otherLane = lane === "middle" ? "jungle" : "middle";
-  const [csSame, csCross, team] = await Promise.all([
-    getJSON(counterUrl(slug, lane, lane, patch)),
-    getJSON(counterUrl(slug, lane, otherLane, patch)),
-    getJSON(teamUrl(slug, lane, patch)),
-  ]);
-  const { entries: counterSame, champWr } = parseCounters(csSame);
-  const { entries: counterCross } = parseCounters(csCross);
-  const synergyOther = parseTeamSynergy(team, otherLane);
-  return { counterSame, counterCross, synergyOther, champWr };
+  const counterPromises = ENEMY_LANES.map(vs => getJSON(counterUrl(slug, lane, vs, patch)));
+  const teamPromise = getJSON(teamUrl(slug, lane, patch));
+  const [team, ...counterResults] = await Promise.all([teamPromise, ...counterPromises]);
+
+  const countersByLane: Record<EnemyLane, CounterEntry[]> = {} as Record<EnemyLane, CounterEntry[]>;
+  let champWr = 0;
+  ENEMY_LANES.forEach((vs, i) => {
+    const parsed = parseCounters(counterResults[i]);
+    countersByLane[vs] = parsed.entries;
+    // Champion's overall WR is reported on the same-lane page (most stable).
+    if (vs === lane) champWr = parsed.champWr;
+  });
+
+  return {
+    countersByLane,
+    counterSame: countersByLane[lane],
+    counterCross: countersByLane[otherLane],
+    synergyOther: parseTeamSynergy(team, otherLane),
+    champWr,
+  };
 }
 
 export type Snapshot = {
@@ -139,7 +163,7 @@ export async function fetchFullSnapshot(patch: PatchValue, onProgress?: (done: n
 
 /* ----- localStorage cache ----- */
 
-const CACHE_KEY = "draft-evaluator/snapshots/v1";
+const CACHE_KEY = "draft-evaluator/snapshots/v2";
 type CacheShape = Partial<Record<PatchValue, Snapshot>>;
 
 export function loadCache(): CacheShape {

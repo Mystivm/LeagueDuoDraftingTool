@@ -12,13 +12,15 @@ import { useToast } from "@/hooks/use-toast";
 import { Loader2, RefreshCw, Swords, Database } from "lucide-react";
 import {
   fetchFullSnapshot, getChampDB, loadCache, saveCache, getDDragonVersion,
-  type DDragonChamp, type Snapshot,
+  ENEMY_LANES, LANE_LABEL,
+  type DDragonChamp, type Snapshot, type EnemyLane,
 } from "@/lib/lolalytics";
 import { ALL_ALLIES, ALLY_MIDS, ALLY_JGS, PATCHES, type PatchValue } from "@/lib/data";
-import { rankDuos, rankSolo, type Mode } from "@/lib/score";
+import { rankDuos, rankSolo, rankSoloMode, type Mode } from "@/lib/score";
 import { EnemySelect } from "@/components/EnemySelect";
 import { DuoCard } from "@/components/DuoCard";
 import { SoloLanePanel } from "@/components/SoloLanePanel";
+import { SoloModeView } from "@/components/SoloModeView";
 import { cn } from "@/lib/utils";
 
 const queryClient = new QueryClient();
@@ -28,8 +30,19 @@ function Evaluator() {
   const [patch, setPatch] = useState<PatchValue>("14");
   const [mode, setMode] = useState<Mode>("winrate");
   const [weight, setWeight] = useState(50); // 0=qual, 100=stats
-  const [enemyMid, setEnemyMid] = useState<number | undefined>();
-  const [enemyJg, setEnemyJg] = useState<number | undefined>();
+  const [viewMode, setViewMode] = useState<"mid" | "duo" | "jg">("duo");
+  // Solo modes use per-lane enemy slots (top, jungle, middle, bottom, support).
+  // Duo mode uses the same `middle` and `jungle` slots, so picks transfer when toggling modes.
+  const [enemiesByLane, setEnemiesByLane] = useState<Partial<Record<EnemyLane, number>>>({});
+  const enemyMid = enemiesByLane.middle;
+  const enemyJg = enemiesByLane.jungle;
+  const setEnemyMid = (k: number | undefined) =>
+    setEnemiesByLane(prev => ({ ...prev, middle: k }));
+  const setEnemyJg = (k: number | undefined) =>
+    setEnemiesByLane(prev => ({ ...prev, jungle: k }));
+  const setEnemyForLane = (lane: EnemyLane, k: number | undefined) =>
+    setEnemiesByLane(prev => ({ ...prev, [lane]: k }));
+
   const [enabledMids, setEnabledMids] = useState<Set<number>>(() => new Set(ALLY_MIDS.map(m => m.key)));
   const [enabledJgs, setEnabledJgs]   = useState<Set<number>>(() => new Set(ALLY_JGS.map(j => j.key)));
 
@@ -99,49 +112,41 @@ function Evaluator() {
 
   const snap = snapshots[patch];
 
-  // candidates for enemy dropdowns: union of all mid/jg counters (across all 4 ally champs)
-  // mid candidates = union of counterSame for ally mids ∪ counterCross for ally jgs
-  // jg candidates  = union of counterSame for ally jgs  ∪ counterCross for ally mids
-  const { midCandidates, jgCandidates } = useMemo(() => {
-    if (!snap) return { midCandidates: [] as number[], jgCandidates: [] as number[] };
-    const midSet = new Set<number>();
-    const jgSet = new Set<number>();
+  // Build candidates and meta-pools for each of the 5 enemy lanes by unioning
+  // counter pages from every ally (mids + jgs) where lolalytics has data for that vslane.
+  const { candidatesByLane, metaByLane } = useMemo(() => {
+    const empty = {
+      candidatesByLane: { top: [], jungle: [], middle: [], bottom: [], support: [] } as Record<EnemyLane, number[]>,
+      metaByLane: { top: new Set<number>(), jungle: new Set<number>(), middle: new Set<number>(), bottom: new Set<number>(), support: new Set<number>() } as Record<EnemyLane, Set<number>>,
+    };
+    if (!snap) return empty;
+    const popByLane: Record<EnemyLane, Map<number, number>> = {
+      top: new Map(), jungle: new Map(), middle: new Map(), bottom: new Map(), support: new Map(),
+    };
+    const addAll = (entries: { cid: number; n: number }[], lane: EnemyLane) => {
+      for (const c of entries) popByLane[lane].set(c.cid, (popByLane[lane].get(c.cid) ?? 0) + c.n);
+    };
     for (const m of Object.values(snap.mids)) {
-      m.counterSame.forEach(c => midSet.add(c.cid));
-      m.counterCross.forEach(c => jgSet.add(c.cid));
+      for (const lane of ENEMY_LANES) addAll(m.countersByLane[lane] ?? [], lane);
     }
     for (const j of Object.values(snap.jgs)) {
-      j.counterSame.forEach(c => jgSet.add(c.cid));
-      j.counterCross.forEach(c => midSet.add(c.cid));
+      for (const lane of ENEMY_LANES) addAll(j.countersByLane[lane] ?? [], lane);
     }
-    return { midCandidates: [...midSet], jgCandidates: [...jgSet] };
+    const candidatesByLane: Record<EnemyLane, number[]> = { top: [], jungle: [], middle: [], bottom: [], support: [] };
+    const metaByLane: Record<EnemyLane, Set<number>> = { top: new Set(), jungle: new Set(), middle: new Set(), bottom: new Set(), support: new Set() };
+    for (const lane of ENEMY_LANES) {
+      candidatesByLane[lane] = [...popByLane[lane].keys()];
+      const max = Math.max(...popByLane[lane].values(), 1);
+      const cutoff = max * 0.05;
+      metaByLane[lane] = new Set([...popByLane[lane].entries()].filter(([, n]) => n >= cutoff).map(([k]) => k));
+    }
+    return { candidatesByLane, metaByLane };
   }, [snap]);
 
-  // meta = sample size threshold based on largest matchup count for that lane
-  const { metaMid, metaJg } = useMemo(() => {
-    const collect = (which: "counterSame" | "counterCross", srcMids: boolean) => {
-      const map = new Map<number, number>();
-      const src = srcMids ? Object.values(snap?.mids ?? {}) : Object.values(snap?.jgs ?? {});
-      for (const s of src) for (const c of s[which]) map.set(c.cid, (map.get(c.cid) ?? 0) + c.n);
-      return map;
-    };
-    if (!snap) return { metaMid: new Set<number>(), metaJg: new Set<number>() };
-    const midMap = new Map<number, number>();
-    Object.values(snap.mids).forEach(m => m.counterSame.forEach(c => midMap.set(c.cid, (midMap.get(c.cid) ?? 0) + c.n)));
-    Object.values(snap.jgs).forEach(j => j.counterCross.forEach(c => midMap.set(c.cid, (midMap.get(c.cid) ?? 0) + c.n)));
-    const jgMap = new Map<number, number>();
-    Object.values(snap.jgs).forEach(j => j.counterSame.forEach(c => jgMap.set(c.cid, (jgMap.get(c.cid) ?? 0) + c.n)));
-    Object.values(snap.mids).forEach(m => m.counterCross.forEach(c => jgMap.set(c.cid, (jgMap.get(c.cid) ?? 0) + c.n)));
-    const cutoff = (m: Map<number, number>) => {
-      const max = Math.max(...m.values(), 1);
-      return max * 0.05; // 5% of the most-played champ
-    };
-    const cm = cutoff(midMap), cj = cutoff(jgMap);
-    return {
-      metaMid: new Set([...midMap.entries()].filter(([, n]) => n >= cm).map(([k]) => k)),
-      metaJg: new Set([...jgMap.entries()].filter(([, n]) => n >= cj).map(([k]) => k)),
-    };
-  }, [snap]);
+  const midCandidates = candidatesByLane.middle;
+  const jgCandidates = candidatesByLane.jungle;
+  const metaMid = metaByLane.middle;
+  const metaJg = metaByLane.jungle;
 
   const duos = useMemo(() => {
     if (!snap) return [];
@@ -159,6 +164,23 @@ function Evaluator() {
     if (!snap || enemyJg === undefined) return [];
     return rankSolo({ snap, enemyKey: enemyJg, lane: "jg", enabledKeys: enabledJgs, mode });
   }, [snap, enemyJg, enabledJgs, mode]);
+
+  // Solo-mode (mid-only or jungle-only) rankings using the multi-role enemy picks.
+  const soloModeMidRankings = useMemo(() => {
+    if (!snap) return [];
+    return rankSoloMode({
+      snap, lane: "mid", enemies: enemiesByLane, enabledKeys: enabledMids, mode,
+      metaSameLane: metaByLane.middle,
+    });
+  }, [snap, enemiesByLane, enabledMids, mode, metaByLane.middle]);
+
+  const soloModeJgRankings = useMemo(() => {
+    if (!snap) return [];
+    return rankSoloMode({
+      snap, lane: "jg", enemies: enemiesByLane, enabledKeys: enabledJgs, mode,
+      metaSameLane: metaByLane.jungle,
+    });
+  }, [snap, enemiesByLane, enabledJgs, mode, metaByLane.jungle]);
 
   const fetchedLabel = snap?.fetchedAt
     ? `${new Date(snap.fetchedAt).toLocaleString()}`
@@ -195,25 +217,46 @@ function Evaluator() {
           {/* Sidebar — controls */}
           <aside className="space-y-6">
             <Panel title="Enemy Selection">
-              <EnemySelect
-                label="Enemy mid"
-                candidates={midCandidates}
-                champDB={champDB}
-                value={enemyMid}
-                onChange={setEnemyMid}
-                metaKeys={metaMid}
-              />
-              <EnemySelect
-                label="Enemy jungle"
-                candidates={jgCandidates}
-                champDB={champDB}
-                value={enemyJg}
-                onChange={setEnemyJg}
-                metaKeys={metaJg}
-              />
-              <p className="text-[11px] text-muted-foreground leading-relaxed">
-                Choose either or both. If you pick an enemy that's also in your ally pool, that ally is removed from recommendations.
-              </p>
+              {viewMode === "duo" ? (
+                <>
+                  <EnemySelect
+                    label="Enemy mid"
+                    candidates={midCandidates}
+                    champDB={champDB}
+                    value={enemyMid}
+                    onChange={setEnemyMid}
+                    metaKeys={metaMid}
+                  />
+                  <EnemySelect
+                    label="Enemy jungle"
+                    candidates={jgCandidates}
+                    champDB={champDB}
+                    value={enemyJg}
+                    onChange={setEnemyJg}
+                    metaKeys={metaJg}
+                  />
+                  <p className="text-[11px] text-muted-foreground leading-relaxed">
+                    Choose either or both. If you pick an enemy that's also in your ally pool, that ally is removed from recommendations.
+                  </p>
+                </>
+              ) : (
+                <>
+                  {ENEMY_LANES.map(lane => (
+                    <EnemySelect
+                      key={lane}
+                      label={`Enemy ${LANE_LABEL[lane].toLowerCase()}`}
+                      candidates={candidatesByLane[lane]}
+                      champDB={champDB}
+                      value={enemiesByLane[lane]}
+                      onChange={(k) => setEnemyForLane(lane, k)}
+                      metaKeys={metaByLane[lane]}
+                    />
+                  ))}
+                  <p className="text-[11px] text-muted-foreground leading-relaxed">
+                    Pick any combination of enemies. Each matchup is weighted by lane importance for {viewMode === "mid" ? "mid" : "jungle"}: <span className="text-foreground/90">{viewMode === "mid" ? "Mid > Jg ≥ Top > Sup > ADC" : "Jg > Mid = Top > Sup > ADC"}</span>.
+                  </p>
+                </>
+              )}
             </Panel>
 
             <Panel title="Ranking Mode">
@@ -307,60 +350,92 @@ function Evaluator() {
 
             {snap && (
               <>
-                <div className="flex items-baseline justify-between mb-4 gap-3 flex-wrap">
-                  <div>
-                    <h2 className="font-semibold text-lg flex items-center gap-2">
-                      {blindMode && (
-                        <span className="text-[11px] uppercase tracking-[0.2em] gold-text border border-primary/40 bg-primary/10 px-2 py-0.5 rounded">Blind Pick</span>
-                      )}
-                      {duos.length} ranked duo{duos.length !== 1 && "s"}
-                    </h2>
-                    <p className="text-xs text-muted-foreground max-w-2xl">
-                      {blindMode
-                        ? "No enemy revealed. Ranking by meta-weighted expected winrate across every realistic enemy mid + jungler, minus a polarization penalty so duos with hard counters drop. Synergy and qualitative kit fit still factor in."
-                        : "Composite WR weights direct matchups (mid-mid, jg-jg) heaviest, cross-lane (mid-vs-jg, jg-vs-mid) lighter, plus team-page synergy."}
-                    </p>
-                  </div>
+                {/* View-mode toggle: Mid Only / DUO (default) / Jungle Only */}
+                <div className="mb-4 panel-clip bg-card border border-card-border p-1">
+                  <ToggleGroup
+                    type="single"
+                    value={viewMode}
+                    onValueChange={(v) => v && setViewMode(v as "mid" | "duo" | "jg")}
+                    className="w-full grid grid-cols-3"
+                  >
+                    <ToggleGroupItem value="mid" className="data-[state=on]:gold-grad data-[state=on]:text-primary-foreground text-xs uppercase tracking-wider">
+                      Mid Only
+                    </ToggleGroupItem>
+                    <ToggleGroupItem value="duo" className="data-[state=on]:gold-grad data-[state=on]:text-primary-foreground text-xs uppercase tracking-wider">
+                      Duo
+                    </ToggleGroupItem>
+                    <ToggleGroupItem value="jg" className="data-[state=on]:gold-grad data-[state=on]:text-primary-foreground text-xs uppercase tracking-wider">
+                      Jungle Only
+                    </ToggleGroupItem>
+                  </ToggleGroup>
                 </div>
 
-                {!blindMode && (enemyMid !== undefined || enemyJg !== undefined) && (
-                  <div className="mb-4 grid gap-3 md:grid-cols-2">
-                    {enemyMid !== undefined && (
-                      <SoloLanePanel
-                        lane="mid"
-                        enemyKey={enemyMid}
-                        picks={soloMids}
-                        champDB={champDB}
-                        mode={mode}
-                      />
+                {viewMode === "duo" && (
+                  <>
+                    <div className="flex items-baseline justify-between mb-4 gap-3 flex-wrap">
+                      <div>
+                        <h2 className="font-semibold text-lg flex items-center gap-2">
+                          {blindMode && (
+                            <span className="text-[11px] uppercase tracking-[0.2em] gold-text border border-primary/40 bg-primary/10 px-2 py-0.5 rounded">Blind Pick</span>
+                          )}
+                          {duos.length} ranked duo{duos.length !== 1 && "s"}
+                        </h2>
+                        <p className="text-xs text-muted-foreground max-w-2xl">
+                          {blindMode
+                            ? "No enemy revealed. Ranking by meta-weighted expected winrate across every realistic enemy mid + jungler, minus a polarization penalty so duos with hard counters drop. Synergy and qualitative kit fit still factor in."
+                            : "Composite WR weights direct matchups (mid-mid, jg-jg) heaviest, cross-lane (mid-vs-jg, jg-vs-mid) lighter, plus team-page synergy."}
+                        </p>
+                      </div>
+                    </div>
+
+                    {!blindMode && (enemyMid !== undefined || enemyJg !== undefined) && (
+                      <div className="mb-4 grid gap-3 md:grid-cols-2">
+                        {enemyMid !== undefined && (
+                          <SoloLanePanel lane="mid" enemyKey={enemyMid} picks={soloMids} champDB={champDB} mode={mode} />
+                        )}
+                        {enemyJg !== undefined && (
+                          <SoloLanePanel lane="jg" enemyKey={enemyJg} picks={soloJgs} champDB={champDB} mode={mode} />
+                        )}
+                        <p className="md:col-span-2 text-[11px] text-muted-foreground -mt-1">
+                          Solo-lane view ignores cross-lane data and synergies — useful when your mid and jungle are playing independently and just want pure 1v1 matchup data.
+                        </p>
+                      </div>
                     )}
-                    {enemyJg !== undefined && (
-                      <SoloLanePanel
-                        lane="jg"
-                        enemyKey={enemyJg}
-                        picks={soloJgs}
-                        champDB={champDB}
-                        mode={mode}
-                      />
-                    )}
-                    <p className="md:col-span-2 text-[11px] text-muted-foreground -mt-1">
-                      Solo-lane view ignores cross-lane data and synergies — useful when your mid and jungle are playing independently and just want pure 1v1 matchup data.
-                    </p>
-                  </div>
+
+                    <div className="space-y-2">
+                      {duos.map((d, i) => (
+                        <DuoCard
+                          key={`${d.midName}-${d.jgName}`}
+                          duo={d}
+                          rank={i + 1}
+                          champDB={champDB}
+                          enemyMidKey={enemyMid}
+                          enemyJgKey={enemyJg}
+                        />
+                      ))}
+                    </div>
+                  </>
                 )}
 
-                <div className="space-y-2">
-                  {duos.map((d, i) => (
-                    <DuoCard
-                      key={`${d.midName}-${d.jgName}`}
-                      duo={d}
-                      rank={i + 1}
-                      champDB={champDB}
-                      enemyMidKey={enemyMid}
-                      enemyJgKey={enemyJg}
-                    />
-                  ))}
-                </div>
+                {viewMode === "mid" && (
+                  <SoloModeView
+                    lane="mid"
+                    enemies={enemiesByLane}
+                    rankings={soloModeMidRankings}
+                    champDB={champDB}
+                    mode={mode}
+                  />
+                )}
+
+                {viewMode === "jg" && (
+                  <SoloModeView
+                    lane="jg"
+                    enemies={enemiesByLane}
+                    rankings={soloModeJgRankings}
+                    champDB={champDB}
+                    mode={mode}
+                  />
+                )}
 
                 <footer className="mt-8 pt-6 border-t border-border/70 text-[11px] text-muted-foreground space-y-1">
                   <p>
