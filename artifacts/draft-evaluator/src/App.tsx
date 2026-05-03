@@ -65,6 +65,13 @@ function Evaluator() {
     }
   };
 
+  // Per-champion comfort rating 1–10 (default 5 = neutral). Factors into duo/solo ranking.
+  const [comfortByKey, setComfortByKey] = useState<Record<number, number>>(() =>
+    Object.fromEntries([...ALLY_MIDS, ...ALLY_JGS].map(c => [c.key, 5]))
+  );
+  const setComfort = (key: number, val: number) =>
+    setComfortByKey(prev => ({ ...prev, [key]: val }));
+
   const [champDB, setChampDB] = useState<Record<number, DDragonChamp>>({});
   const [snapshots, setSnapshots] = useState<Partial<Record<PatchValue, Snapshot>>>({});
   const [loading, setLoading] = useState(false);
@@ -146,8 +153,21 @@ function Evaluator() {
     return { candidatesByLane, metaByLane };
   }, [snap]);
 
-  const midCandidates = candidatesByLane.middle;
-  const jgCandidates = candidatesByLane.jungle;
+  // Filter each lane's candidates to exclude champions already picked in any OTHER slot.
+  const filteredCandidatesByLane = useMemo<Record<EnemyLane, number[]>>(() => {
+    const allPicked = new Set<number>(
+      ENEMY_LANES.map(l => enemiesByLane[l]).filter((k): k is number => typeof k === "number")
+    );
+    const result = {} as Record<EnemyLane, number[]>;
+    for (const lane of ENEMY_LANES) {
+      const cur = enemiesByLane[lane];
+      result[lane] = candidatesByLane[lane].filter(k => k === cur || !allPicked.has(k));
+    }
+    return result;
+  }, [candidatesByLane, enemiesByLane]);
+
+  const midCandidates = filteredCandidatesByLane.middle;
+  const jgCandidates = filteredCandidatesByLane.jungle;
   const metaMid = metaByLane.middle;
   const metaJg = metaByLane.jungle;
 
@@ -164,8 +184,9 @@ function Evaluator() {
       metaJgKeys: metaJg,
       fullDraft,
       enemiesByLane,
+      comfortByKey,
     });
-  }, [snap, enemyMid, enemyJg, mode, weight, enabledMids, enabledJgs, metaMid, metaJg, fullDraft, enemiesByLane]);
+  }, [snap, enemyMid, enemyJg, mode, weight, enabledMids, enabledJgs, metaMid, metaJg, fullDraft, enemiesByLane, comfortByKey]);
 
   const anyEnemyPicked = ENEMY_LANES.some(l => enemiesByLane[l] !== undefined);
   const blindMode = fullDraft ? !anyEnemyPicked : (enemyMid === undefined && enemyJg === undefined);
@@ -186,16 +207,18 @@ function Evaluator() {
     return rankSoloMode({
       snap, lane: "mid", enemies: enemiesByLane, enabledKeys: enabledMids, mode,
       metaSameLane: metaByLane.middle,
+      comfortByKey,
     });
-  }, [snap, enemiesByLane, enabledMids, mode, metaByLane.middle]);
+  }, [snap, enemiesByLane, enabledMids, mode, metaByLane.middle, comfortByKey]);
 
   const soloModeJgRankings = useMemo(() => {
     if (!snap) return [];
     return rankSoloMode({
       snap, lane: "jg", enemies: enemiesByLane, enabledKeys: enabledJgs, mode,
       metaSameLane: metaByLane.jungle,
+      comfortByKey,
     });
-  }, [snap, enemiesByLane, enabledJgs, mode, metaByLane.jungle]);
+  }, [snap, enemiesByLane, enabledJgs, mode, metaByLane.jungle, comfortByKey]);
 
   const fetchedLabel = snap?.fetchedAt
     ? `${new Date(snap.fetchedAt).toLocaleString()}`
@@ -262,7 +285,7 @@ function Evaluator() {
                         <EnemySelect
                           key={lane}
                           label={`Enemy ${LANE_LABEL[lane].toLowerCase()}`}
-                          candidates={candidatesByLane[lane]}
+                          candidates={filteredCandidatesByLane[lane]}
                           champDB={champDB}
                           value={enemiesByLane[lane]}
                           onChange={(k) => setEnemyForLane(lane, k)}
@@ -303,7 +326,7 @@ function Evaluator() {
                     <EnemySelect
                       key={lane}
                       label={`Enemy ${LANE_LABEL[lane].toLowerCase()}`}
-                      candidates={candidatesByLane[lane]}
+                      candidates={filteredCandidatesByLane[lane]}
                       champDB={champDB}
                       value={enemiesByLane[lane]}
                       onChange={(k) => setEnemyForLane(lane, k)}
@@ -391,6 +414,46 @@ function Evaluator() {
               {(enabledMids.size === 0 || enabledJgs.size === 0) && (
                 <p className="text-[11px] text-rose-400">You need at least 1 mid and 1 jungler enabled to see recommendations.</p>
               )}
+            </Panel>
+
+            <Panel title="Comfort Rating">
+              <div className="space-y-3">
+                {ALL_ALLIES.map((c, i) => {
+                  const lane: "mid" | "jg" = i < 4 ? "mid" : "jg";
+                  const enabled = lane === "mid" ? enabledMids.has(c.key) : enabledJgs.has(c.key);
+                  const comfort = comfortByKey[c.key] ?? 5;
+                  return (
+                    <div key={c.key} className={cn("space-y-1.5", !enabled && "opacity-40 pointer-events-none")}>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] text-muted-foreground font-mono-num w-4">{lane === "mid" ? "M" : "J"}</span>
+                        {champDB[c.key] && (
+                          <img
+                            src={`https://ddragon.leagueoflegends.com/cdn/${getDDragonVersion()}/img/champion/${champDB[c.key].id}.png`}
+                            className="size-5 rounded ring-1 ring-border"
+                            alt={c.name}
+                          />
+                        )}
+                        <span className="text-xs flex-1">{c.name}</span>
+                        <span className={cn(
+                          "text-xs font-mono-num font-semibold tabular-nums",
+                          comfort >= 8 ? "gold-text" : comfort <= 3 ? "text-rose-400" : "text-foreground/80"
+                        )}>{comfort}<span className="text-muted-foreground font-normal">/10</span></span>
+                      </div>
+                      <Slider
+                        value={[comfort]}
+                        onValueChange={([v]) => setComfort(c.key, v)}
+                        min={1}
+                        max={10}
+                        step={1}
+                        disabled={!enabled}
+                      />
+                    </div>
+                  );
+                })}
+                <p className="text-[11px] text-muted-foreground leading-relaxed">
+                  5 = neutral · 10 = <span className="gold-text">+50% score boost</span> · 1 = <span className="text-rose-400">−40% penalty</span>. Comfort matters as much as matchup stats.
+                </p>
+              </div>
             </Panel>
           </aside>
 

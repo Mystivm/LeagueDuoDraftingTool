@@ -98,6 +98,11 @@ export interface RankOpts {
   fullDraft?: boolean;
   /** Required when fullDraft = true. Sparse map of enemy picks per lane. */
   enemiesByLane?: Partial<Record<EnemyLane, number>>;
+  /**
+   * Per-champion comfort rating (1–10). Default 5 = neutral multiplier 1.0.
+   * Multiplier = 0.5 + avgComfort/10 → range 0.6–1.5.
+   */
+  comfortByKey?: Record<number, number>;
 }
 
 /**
@@ -153,6 +158,11 @@ export function rankDuos(opts: RankOpts): DuoBreakdown[] {
         statsScore: 0, qualScore: 0, finalScore: 0,
         qualDescription: "", doubleCountered: false,
       };
+
+      // Comfort multiplier: 0.5 + avgComfort/10 → neutral=1.0 at comfort=5, max=1.5, min=0.6
+      const comfortMultiplier = 0.5 + (
+        ((opts.comfortByKey?.[m.key] ?? 5) + (opts.comfortByKey?.[j.key] ?? 5)) / 20
+      );
 
       // ===== Synergy is computed in both modes (independent of enemies) =====
       const sFromMid = findSE(ms.synergyOther, j.key);
@@ -232,7 +242,7 @@ export function rankDuos(opts: RankOpts): DuoBreakdown[] {
 
         const statsRaw = mode === "winrate" ? d.combinedWr : 50 + d.combinedDelta;
         d.statsScore = clamp((statsRaw - 42) * (100 / 16), 0, 100);
-        d.finalScore = W * d.statsScore + (1 - W) * d.qualScore;
+        d.finalScore = clamp((W * d.statsScore + (1 - W) * d.qualScore) * comfortMultiplier, 0, 100);
         d.doubleCountered = losses.length >= 2;
       } else if (blindMode) {
         // ============= BLIND PICK PATH =============
@@ -285,7 +295,7 @@ export function rankDuos(opts: RankOpts): DuoBreakdown[] {
           : 50 + d.combinedDelta - penalty;
         d.statsScore = clamp((statsRaw - 42) * (100 / 16), 0, 100);
 
-        d.finalScore = W * d.statsScore + (1 - W) * d.qualScore;
+        d.finalScore = clamp((W * d.statsScore + (1 - W) * d.qualScore) * comfortMultiplier, 0, 100);
         d.doubleCountered = false;
       } else {
         // ============= ENEMY-AWARE PATH (unchanged behavior) =============
@@ -323,7 +333,7 @@ export function rankDuos(opts: RankOpts): DuoBreakdown[] {
         const statsRaw = mode === "winrate" ? d.combinedWr : 50 + d.combinedDelta;
         d.statsScore = clamp((statsRaw - 42) * (100 / 16), 0, 100);
 
-        d.finalScore = W * d.statsScore + (1 - W) * d.qualScore;
+        d.finalScore = clamp((W * d.statsScore + (1 - W) * d.qualScore) * comfortMultiplier, 0, 100);
 
         const losses: number[] = [];
         if (d.midVsEnemyMid && d.midVsEnemyMid.d2 <= -1.5) losses.push(1);
@@ -610,6 +620,11 @@ export interface SoloModeOpts {
   mode: Mode;
   /** Same-lane meta pool, used for blind-pick expected WR (when no enemies picked). */
   metaSameLane?: Set<number>;
+  /**
+   * Per-champion comfort rating (1–10). Default 5 = neutral multiplier 1.0.
+   * Multiplier = 0.5 + comfort/10 → range 0.6–1.5.
+   */
+  comfortByKey?: Record<number, number>;
 }
 
 export function rankSoloMode(opts: SoloModeOpts): SoloRanking[] {
@@ -679,6 +694,10 @@ export function rankSoloMode(opts: SoloModeOpts): SoloRanking[] {
       const raw = mode === "winrate" ? expectedWr : 50 + expectedD2;
       r.score = clamp((raw - 42) * (100 / 16), 0, 100);
     }
+
+    // Apply comfort multiplier: 0.5 + comfort/10 → neutral=1.0 at comfort=5
+    const comfortMul = 0.5 + (opts.comfortByKey?.[a.key] ?? 5) / 10;
+    r.score = clamp(r.score * comfortMul, 0, 100);
 
     out.push(r);
   }
