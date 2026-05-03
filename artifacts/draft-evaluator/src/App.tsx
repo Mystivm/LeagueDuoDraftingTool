@@ -24,6 +24,23 @@ import { SoloModeView } from "@/components/SoloModeView";
 import { cn } from "@/lib/utils";
 
 const queryClient = new QueryClient();
+const DRAFT_PREFS_KEY = "draft-evaluator:prefs:v1";
+
+function loadDraftPrefs() {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(DRAFT_PREFS_KEY);
+    return raw ? JSON.parse(raw) as {
+      fullDraft?: boolean;
+      enemiesByLane?: Partial<Record<EnemyLane, number>>;
+      enabledMids?: number[];
+      enabledJgs?: number[];
+      comfortByKey?: Record<number, number>;
+    } : null;
+  } catch {
+    return null;
+  }
+}
 
 function Evaluator() {
   const { toast } = useToast();
@@ -33,10 +50,10 @@ function Evaluator() {
   const [viewMode, setViewMode] = useState<"mid" | "duo" | "jg">("duo");
   // When true in DUO view, expose enemy dropdowns for top/adc/sup as well and
   // score using FULL_DRAFT_LANE_WEIGHTS across all 5 enemy lanes.
-  const [fullDraft, setFullDraft] = useState(false);
+  const [fullDraft, setFullDraft] = useState(() => loadDraftPrefs()?.fullDraft ?? false);
   // Solo modes use per-lane enemy slots (top, jungle, middle, bottom, support).
   // Duo mode uses the same `middle` and `jungle` slots, so picks transfer when toggling modes.
-  const [enemiesByLane, setEnemiesByLane] = useState<Partial<Record<EnemyLane, number>>>({});
+  const [enemiesByLane, setEnemiesByLane] = useState<Partial<Record<EnemyLane, number>>>(() => loadDraftPrefs()?.enemiesByLane ?? {});
   const enemyMid = enemiesByLane.middle;
   const enemyJg = enemiesByLane.jungle;
   const setEnemyMid = (k: number | undefined) =>
@@ -46,8 +63,14 @@ function Evaluator() {
   const setEnemyForLane = (lane: EnemyLane, k: number | undefined) =>
     setEnemiesByLane(prev => ({ ...prev, [lane]: k }));
 
-  const [enabledMids, setEnabledMids] = useState<Set<number>>(() => new Set(ALLY_MIDS.map(m => m.key)));
-  const [enabledJgs, setEnabledJgs]   = useState<Set<number>>(() => new Set(ALLY_JGS.map(j => j.key)));
+  const [enabledMids, setEnabledMids] = useState<Set<number>>(() => {
+    const saved = loadDraftPrefs()?.enabledMids;
+    return new Set(saved?.length ? saved : ALLY_MIDS.map(m => m.key));
+  });
+  const [enabledJgs, setEnabledJgs]   = useState<Set<number>>(() => {
+    const saved = loadDraftPrefs()?.enabledJgs;
+    return new Set(saved?.length ? saved : ALLY_JGS.map(j => j.key));
+  });
 
   const toggleAlly = (key: number, lane: "mid" | "jg") => {
     if (lane === "mid") {
@@ -66,11 +89,23 @@ function Evaluator() {
   };
 
   // Per-champion comfort rating 1–10 (default 5 = neutral). Factors into duo/solo ranking.
-  const [comfortByKey, setComfortByKey] = useState<Record<number, number>>(() =>
-    Object.fromEntries([...ALLY_MIDS, ...ALLY_JGS].map(c => [c.key, 5]))
-  );
+  const [comfortByKey, setComfortByKey] = useState<Record<number, number>>(() => {
+    const saved = loadDraftPrefs()?.comfortByKey;
+    return saved ?? Object.fromEntries([...ALLY_MIDS, ...ALLY_JGS].map(c => [c.key, 5]));
+  });
   const setComfort = (key: number, val: number) =>
     setComfortByKey(prev => ({ ...prev, [key]: val }));
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    window.localStorage.setItem(DRAFT_PREFS_KEY, JSON.stringify({
+      fullDraft,
+      enemiesByLane,
+      enabledMids: [...enabledMids],
+      enabledJgs: [...enabledJgs],
+      comfortByKey,
+    }));
+  }, [fullDraft, enemiesByLane, enabledMids, enabledJgs, comfortByKey]);
 
   const [champDB, setChampDB] = useState<Record<number, DDragonChamp>>({});
   const [snapshots, setSnapshots] = useState<Partial<Record<PatchValue, Snapshot>>>({});
