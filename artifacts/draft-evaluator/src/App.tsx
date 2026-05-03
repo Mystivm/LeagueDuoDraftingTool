@@ -208,6 +208,9 @@ function Evaluator() {
 
   const duos = useMemo(() => {
     if (!snap) return [];
+    const enemyKeys = new Set<number>(
+      ENEMY_LANES.map(l => enemiesByLane[l]).filter((k): k is number => typeof k === "number")
+    );
     return rankDuos({
       snap,
       enemyMidKey: enemyMid,
@@ -219,6 +222,7 @@ function Evaluator() {
       metaJgKeys: metaJg,
       fullDraft,
       enemiesByLane,
+      enemyKeys,
       comfortByKey,
     });
   }, [snap, enemyMid, enemyJg, mode, weight, enabledMids, enabledJgs, metaMid, metaJg, fullDraft, enemiesByLane, comfortByKey]);

@@ -98,6 +98,8 @@ export interface RankOpts {
   fullDraft?: boolean;
   /** Required when fullDraft = true. Sparse map of enemy picks per lane. */
   enemiesByLane?: Partial<Record<EnemyLane, number>>;
+  /** Exclude these enemy champion ids from all duo recommendations. */
+  enemyKeys?: Set<number>;
   /**
    * Per-champion comfort rating (1–10). Default 5 = neutral multiplier 1.0.
    * Multiplier = 0.5 + avgComfort/10 → range 0.6–1.5.
@@ -122,6 +124,7 @@ export function rankDuos(opts: RankOpts): DuoBreakdown[] {
       ? pickedLanes.map(l => enemiesByLane[l]!).filter((k): k is number => typeof k === "number")
       : [enemyMidKey, enemyJgKey].filter((k): k is number => typeof k === "number"),
   );
+  for (const key of opts.enemyKeys ?? []) enemyKeySet.add(key);
   const blindMode = !fullDraftActive && enemyMidKey === undefined && enemyJgKey === undefined;
 
   // Meta enemy pools (used in blind mode): cid -> total sample size across ally champs,
