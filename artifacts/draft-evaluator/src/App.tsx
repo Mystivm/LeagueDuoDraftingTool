@@ -15,7 +15,7 @@ import {
   ENEMY_LANES, LANE_LABEL,
   type DDragonChamp, type Snapshot, type EnemyLane,
 } from "@/lib/lolalytics";
-import { ALL_ALLIES, ALLY_MIDS, ALLY_JGS, PATCHES, type PatchValue } from "@/lib/data";
+import { ALL_ALLIES, ALLY_MIDS, ALLY_JGS, PATCHES, getCurrentPatch, type PatchValue } from "@/lib/data";
 import { rankDuos, rankSolo, rankSoloMode, type Mode } from "@/lib/score";
 import { EnemySelect } from "@/components/EnemySelect";
 import { DuoCard } from "@/components/DuoCard";
@@ -44,7 +44,7 @@ function loadDraftPrefs() {
 
 function Evaluator() {
   const { toast } = useToast();
-  const [patch, setPatch] = useState<PatchValue>("14");
+  const [patch, setPatch] = useState<PatchValue>(getCurrentPatch());
   const [mode, setMode] = useState<Mode>("winrate");
   const [weight, setWeight] = useState(50); // 0=qual, 100=stats
   const [viewMode, setViewMode] = useState<"mid" | "duo" | "jg">("duo");
@@ -108,7 +108,7 @@ function Evaluator() {
   }, [fullDraft, enemiesByLane, enabledMids, enabledJgs, comfortByKey]);
 
   const [champDB, setChampDB] = useState<Record<number, DDragonChamp>>({});
-  const [snapshots, setSnapshots] = useState<Partial<Record<PatchValue, Snapshot>>>({});
+  const [snapshots, setSnapshots] = useState<Record<string, Snapshot>>({});
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [error, setError] = useState<string | null>(null);

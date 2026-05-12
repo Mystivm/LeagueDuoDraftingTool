@@ -14,15 +14,35 @@ export const ALLY_JGS = [
 
 export const ALL_ALLIES = [...ALLY_MIDS, ...ALLY_JGS];
 
-export const PATCHES = [
+/**
+ * Patch schedule: 16.8 launched April 18 2026, new patch every 14 days.
+ * This computes the current patch minor version from today's date so the
+ * dropdown always includes the live patch without any manual updates.
+ */
+const PATCH_ANCHOR = new Date("2026-04-18T00:00:00Z");
+const PATCH_ANCHOR_MINOR = 8;
+const PATCH_MAJOR = 16;
+
+function currentPatchMinor(): number {
+  const diffDays = Math.floor((Date.now() - PATCH_ANCHOR.getTime()) / 86_400_000);
+  return PATCH_ANCHOR_MINOR + Math.max(0, Math.floor(diffDays / 14));
+}
+
+export function getCurrentPatch(): string {
+  return `${PATCH_MAJOR}.${currentPatchMinor()}`;
+}
+
+export const PATCHES: { value: string; label: string }[] = [
   { value: "14", label: "Last 14 days" },
   { value: "30", label: "Last 30 days" },
-  { value: "16.8", label: "Patch 16.8" },
-  { value: "16.7", label: "Patch 16.7" },
-  { value: "16.6", label: "Patch 16.6" },
-] as const;
+  ...Array.from({ length: 3 }, (_, i) => {
+    const minor = currentPatchMinor() - i;
+    const v = `${PATCH_MAJOR}.${minor}`;
+    return { value: v, label: `Patch ${v}` };
+  }),
+];
 
-export type PatchValue = typeof PATCHES[number]["value"];
+export type PatchValue = string;
 
 /**
  * Curated qualitative scores (0-100) for the 16 mid/jungle pairs as of patch 26.07/26.08.

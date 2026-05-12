@@ -1,4 +1,4 @@
-import { ALLY_MIDS, ALLY_JGS, type PatchValue } from "./data";
+import { ALLY_MIDS, ALLY_JGS, getCurrentPatch, type PatchValue } from "./data";
 
 /* ----- Types matching lolalytics JSON ----- */
 
@@ -164,7 +164,7 @@ export async function fetchFullSnapshot(patch: PatchValue, onProgress?: (done: n
 /* ----- localStorage cache ----- */
 
 const CACHE_KEY = "draft-evaluator/snapshots/v2";
-type CacheShape = Partial<Record<PatchValue, Snapshot>>;
+type CacheShape = Record<string, Snapshot>;
 
 export function loadCache(): CacheShape {
   try {
