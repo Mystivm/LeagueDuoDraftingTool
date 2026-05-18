@@ -350,7 +350,7 @@ export function rankDuos(opts: RankOpts): DuoBreakdown[] {
     }
   }
 
-  out.sort((a, b) => b.finalScore - a.finalScore);
+  out.sort((a, b) => mode === "delta" ? b.combinedDelta - a.combinedDelta : b.finalScore - a.finalScore);
   return out;
 }
 
