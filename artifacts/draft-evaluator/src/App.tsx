@@ -21,6 +21,7 @@ import { EnemySelect } from "@/components/EnemySelect";
 import { DuoCard } from "@/components/DuoCard";
 import { SoloLanePanel } from "@/components/SoloLanePanel";
 import { SoloModeView } from "@/components/SoloModeView";
+import { AiDraftAnalysis } from "@/components/AiDraftAnalysis";
 import { cn } from "@/lib/utils";
 
 const queryClient = new QueryClient();
@@ -229,6 +230,24 @@ function Evaluator() {
 
   const anyEnemyPicked = ENEMY_LANES.some(l => enemiesByLane[l] !== undefined);
   const blindMode = fullDraft ? !anyEnemyPicked : (enemyMid === undefined && enemyJg === undefined);
+
+  // Names for selected enemies (for AI analysis)
+  const selectedEnemyNames = useMemo(() => {
+    const lanes = fullDraft ? ENEMY_LANES : (["middle", "jungle"] as EnemyLane[]);
+    return lanes
+      .map(l => enemiesByLane[l])
+      .filter((k): k is number => k !== undefined)
+      .map(k => champDB[k]?.name)
+      .filter((n): n is string => Boolean(n));
+  }, [enemiesByLane, champDB, fullDraft]);
+
+  const enabledMidNames = useMemo(() =>
+    ALLY_MIDS.filter(m => enabledMids.has(m.key)).map(m => m.name),
+    [enabledMids]);
+
+  const enabledJgNames = useMemo(() =>
+    ALLY_JGS.filter(j => enabledJgs.has(j.key)).map(j => j.name),
+    [enabledJgs]);
 
   const soloMids = useMemo(() => {
     if (!snap || enemyMid === undefined) return [];
@@ -566,6 +585,15 @@ function Evaluator() {
                         </p>
                       </div>
                     )}
+
+                    <div className="mb-4">
+                      <AiDraftAnalysis
+                        enemyNames={selectedEnemyNames}
+                        enabledMidNames={enabledMidNames}
+                        enabledJgNames={enabledJgNames}
+                        champDB={champDB}
+                      />
+                    </div>
 
                     <div className="space-y-2">
                       {duos.map((d, i) => (
