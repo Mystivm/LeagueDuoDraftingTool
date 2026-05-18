@@ -1,0 +1,57 @@
+PHASE 1A: ENEMY MATCHUP DATA COLLECTION
+
+Access the links for the midlaners Azir, Yasuo, Akali, Viktor in Emerald+ elo globally over the last 14 days (linked below). The relevant json files will also be attached for ease of use to find the mid-mid match
+https://lolalytics.com/lol/azir/build/?patch=14  
+https://lolalytics.com/lol/yasuo/build/?patch=14 
+https://lolalytics.com/lol/viktor/build/?patch=14 
+https://lolalytics.com/lol/akali/build/?patch=14 
+
+Similarly, access the links for the JUNGLE champions Jax, Volibear, Sejuani and Dr Mundo in Emerald+ elo globally over the last 14 days (linked below) 
+
+https://lolalytics.com/lol/volibear/build/?lane=jungle&patch=14 
+https://lolalytics.com/lol/sejuani/build/?lane=jungle&patch=14 
+https://lolalytics.com/lol/jax/build/?lane=jungle&patch=14 
+https://lolalytics.com/lol/drmundo/build/?lane=jungle&patch=14 
+
+For all 8 links, take note of their matchup data in the "Counters" tab and extract it.
+
+
+EXTRA ADD 1: Please note down and factor in the winrates of the midlaners against enemy junglers and the winrates of the junglers against enemy midlaners into your calculation of the duos, albeit less than that of the direct head-to-head matchups. This means that there will 4 numbers: mid-mid winrate, jg-jg winrate, mid-enemy jg winrate and jg-enemy mid winrate (with the last 2 numbers being weighted LESS than that of the first 2 numbers)
+
+EXTRA ADD 2: Observe all the matchups for the midlaners and junglers. Note down any junglers that the established jungle pool has no other counter for. Note down any midlaners that the established midlane pool has no other coutner for. List them.
+
+Then, access ALL of the lolalytics links for the champions in those lists:
+
+https://lolalytics.com/lol/drmundo/build/?lane=jungle&patch=14 (replace drmundo with uncountered champion name)
+https://lolalytics.com/lol/akali/build/?lane=middle&patch=14 (replace akali with uncountered midlane name)
+
+See what their matchups are like and see if any champions can be added to the jungle and middle lane pools as a "pocket pick" that allows the user to win against a wide range of the uncountered champions
+
+(e.g. if you find that the champion pool for mid struggles against Lissandra and Annie (MAY NOT BE TRUE - EXAMPLE), find champions that counter lissandra and annie (or at least go even into 1 and beat the other)),. Do this for mid and jungle 
+
+PHASE 1B: ALLY SYNERGY DATA COLLECTION
+
+Access the following list of API endpoint links (listed for 4 midlaners, then 4 junglers) (I will provide shortly). This following procedure will be stepped out for one of the 8 links, but please apply this process to all 8.
+
+EXAMPLE LINK: https://a1.lolalytics.com/mega/?ep=build-team&v=1&patch=14&c=azir&lane=middle&tier=emerald_plus&queue=ranked&region=all
+
+This page is organised as: "team_h":["id","wr","d1","d2","pr","n"] (this represents champion ID, winrate, delta1 synergy, delta2 synergy, pick rate, number of games)
+
+For all the midlaners, please find the term "jungle", as we are interested in jungle synergies. Then, consider all the arrays listed after "jungle" but before "bottom". Note that each has 6 terms, each representing their corresponding category as denoted above. 
+
+Access the link: https://ddragon.leagueoflegends.com/cdn/14.8.1/data/en_US/champion.json to determine the "key" that corresponds to the champion's name. As an example, the first array in the Jungle section is [64,48.5,-1.36,0.52,8.27,5008]. Accessing the other link, we see that 64 corresponds to Lee Sin. In this way, please extract only the synergy data for the junglers listed above: Volibear (key = 106), Sejuani (key = 113), Jax (key = 24), Dr Mundo (key = 36)
+
+This should be done for the EXAMPLE LINK entirely and the 7 following links:
+
+https://a1.lolalytics.com/mega/?ep=build-team&v=1&patch=14&c=yasuo&lane=middle&tier=emerald_plus&queue=ranked&region=all
+https://a1.lolalytics.com/mega/?ep=build-team&v=1&patch=14&c=viktor&lane=middle&tier=emerald_plus&queue=ranked&region=all
+https://a1.lolalytics.com/mega/?ep=build-team&v=1&patch=14&c=akali&lane=middle&tier=emerald_plus&queue=ranked&region=all
+
+NOTE: For the junglers, please find the term "middle", as we are interested in finding middle synergies. Then, consider all arrays listed after "middle" but before "bottom". The data organised format is identical. Please extract ONLY the synergy data for the midlaners listed accurately: Azir (key = 268), Yasuo (key = 157), Viktor (key = 112), Akali (key = 87)
+
+https://a1.lolalytics.com/mega/?ep=build-team&v=1&patch=14&c=volibear&lane=jungle&tier=emerald_plus&queue=ranked&region=all
+https://a1.lolalytics.com/mega/?ep=build-team&v=1&patch=14&c=sejuani&lane=jungle&tier=emerald_plus&queue=ranked&region=all
+https://a1.lolalytics.com/mega/?ep=build-team&v=1&patch=14&c=jax&lane=jungle&tier=emerald_plus&queue=ranked&region=all
+https://a1.lolalytics.com/mega/?ep=build-team&v=1&patch=14&c=drmundo&lane=jungle&tier=emerald_plus&queue=ranked&region=all
+
+POSSIBLE CONCERN: If you source different winrate data for the same duo (e.g. Volibear-Azir winrate/d1/d2 is different on the volibear page, vs the azir page - please list both the relevant numbers, tooltip their source, and perhaps do an average to find a final number to analyse)
