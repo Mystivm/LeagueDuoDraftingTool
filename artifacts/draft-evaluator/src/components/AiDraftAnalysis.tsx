@@ -4,10 +4,16 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { DDragonChamp } from "@/lib/lolalytics";
 
+export interface AllyTeammate {
+  name: string;
+  role: string; // "top" | "adc" | "support"
+}
+
 interface Props {
   enemyNames: string[];
   enabledMidNames: string[];
   enabledJgNames: string[];
+  allyTeammates?: AllyTeammate[];
   champDB: Record<number, DDragonChamp>;
 }
 
@@ -27,13 +33,18 @@ function formatAnalysis(text: string): React.ReactNode {
   });
 }
 
-export function AiDraftAnalysis({ enemyNames, enabledMidNames, enabledJgNames }: Props) {
+export function AiDraftAnalysis({ enemyNames, enabledMidNames, enabledJgNames, allyTeammates = [] }: Props) {
   const [status, setStatus] = useState<Status>("idle");
   const [analysis, setAnalysis] = useState<string>("");
   const [expanded, setExpanded] = useState(true);
   const [lastKey, setLastKey] = useState<string>("");
 
-  const currentKey = [...enemyNames, ...enabledMidNames, ...enabledJgNames].join("|");
+  const currentKey = [
+    ...enemyNames,
+    ...enabledMidNames,
+    ...enabledJgNames,
+    ...allyTeammates.map(t => `${t.role}:${t.name}`),
+  ].join("|");
   const isDirty = lastKey !== "" && lastKey !== currentKey;
 
   const runAnalysis = useCallback(async () => {
@@ -48,6 +59,7 @@ export function AiDraftAnalysis({ enemyNames, enabledMidNames, enabledJgNames }:
           enemies: enemyNames,
           enabledMids: enabledMidNames,
           enabledJgs: enabledJgNames,
+          allyTeammates,
         }),
       });
       if (!res.ok) {
@@ -61,7 +73,7 @@ export function AiDraftAnalysis({ enemyNames, enabledMidNames, enabledJgNames }:
       setAnalysis(err instanceof Error ? err.message : "Unknown error");
       setStatus("error");
     }
-  }, [currentKey, enemyNames, enabledMidNames, enabledJgNames]);
+  }, [currentKey, enemyNames, enabledMidNames, enabledJgNames, allyTeammates]);
 
   return (
     <div className={cn(

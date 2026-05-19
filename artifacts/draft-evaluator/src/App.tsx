@@ -64,6 +64,11 @@ function Evaluator() {
   const setEnemyForLane = (lane: EnemyLane, k: number | undefined) =>
     setEnemiesByLane(prev => ({ ...prev, [lane]: k }));
 
+  // ===== Ally Draft (top, adc, support teammates already picked) =====
+  const [allyDraftByLane, setAllyDraftByLane] = useState<Partial<Record<EnemyLane, number>>>({});
+  const setAllyForLane = (lane: EnemyLane, k: number | undefined) =>
+    setAllyDraftByLane(prev => { const next = { ...prev }; if (k === undefined) delete next[lane]; else next[lane] = k; return next; });
+
   // ===== Champion Pool =====
   const savedPool = useMemo(() => loadPoolCache(), []);
   const [midPool, setMidPool] = useState<AllyChamp[]>(
@@ -279,6 +284,9 @@ function Evaluator() {
     return { candidatesByLane, metaByLane };
   }, [snap]);
 
+  // All DDragon champion keys — used for ally draft pickers (any champ, any role)
+  const allChampKeys = useMemo(() => Object.keys(champDB).map(Number), [champDB]);
+
   const filteredCandidatesByLane = useMemo<Record<EnemyLane, number[]>>(() => {
     const allPicked = new Set<number>(
       ENEMY_LANES.map(l => enemiesByLane[l]).filter((k): k is number => typeof k === "number")
@@ -310,8 +318,9 @@ function Evaluator() {
       metaMidKeys:    metaMid,
       metaJgKeys:     metaJg,
       fullDraft, enemiesByLane, enemyKeys, comfortByKey,
+      allyDraft: allyDraftByLane,
     });
-  }, [snap, midPool, jgPool, enemyMid, enemyJg, mode, weight, enabledMids, enabledJgs, metaMid, metaJg, fullDraft, enemiesByLane, comfortByKey]);
+  }, [snap, midPool, jgPool, enemyMid, enemyJg, mode, weight, enabledMids, enabledJgs, metaMid, metaJg, fullDraft, enemiesByLane, comfortByKey, allyDraftByLane]);
 
   const anyEnemyPicked = ENEMY_LANES.some(l => enemiesByLane[l] !== undefined);
   const blindMode = fullDraft ? !anyEnemyPicked : (enemyMid === undefined && enemyJg === undefined);
@@ -333,6 +342,21 @@ function Evaluator() {
     jgPool.filter(j => enabledJgs.has(j.key)).map(j => j.name),
     [jgPool, enabledJgs]
   );
+
+  const allyTeammates = useMemo(() => {
+    const roles: Array<{ lane: EnemyLane; role: string }> = [
+      { lane: "top", role: "top" },
+      { lane: "bottom", role: "adc" },
+      { lane: "support", role: "support" },
+    ];
+    return roles
+      .map(({ lane, role }) => {
+        const k = allyDraftByLane[lane];
+        const name = k !== undefined ? champDB[k]?.name : undefined;
+        return name ? { name, role } : null;
+      })
+      .filter((x): x is { name: string; role: string } => x !== null);
+  }, [allyDraftByLane, champDB]);
 
   const soloMids = useMemo(() => {
     if (!snap || enemyMid === undefined) return [];
@@ -470,6 +494,28 @@ function Evaluator() {
                     Pick any combination of enemies. Each matchup is weighted by lane importance for {viewMode === "mid" ? "mid" : "jungle"}: <span className="text-foreground/90">{viewMode === "mid" ? "Mid > Jg ≥ Top > Sup > ADC" : "Jg > Mid = Top > Sup > ADC"}</span>.
                   </p>
                 </>
+              )}
+            </Panel>
+
+            <Panel title="Ally Draft">
+              <p className="text-[11px] text-muted-foreground leading-relaxed">
+                Add your drafted teammates (top, ADC, support) to factor real synergy data from Lolalytics into duo scoring.
+              </p>
+              {(["top", "bottom", "support"] as EnemyLane[]).map(lane => (
+                <EnemySelect
+                  key={lane}
+                  label={`Ally ${LANE_LABEL[lane].toLowerCase()}`}
+                  candidates={allChampKeys}
+                  champDB={champDB}
+                  value={allyDraftByLane[lane]}
+                  onChange={(k) => setAllyForLane(lane, k)}
+                  placeholder={`Select ally ${LANE_LABEL[lane].toLowerCase()}…`}
+                />
+              ))}
+              {Object.values(allyDraftByLane).some(v => v !== undefined) && (
+                <p className="text-[10px] text-muted-foreground/70 pt-1">
+                  Synergy weights: Top &amp; Support (0.4) · ADC (0.25) — applied in all scoring modes.
+                </p>
               )}
             </Panel>
 
@@ -695,6 +741,7 @@ function Evaluator() {
                         enemyNames={selectedEnemyNames}
                         enabledMidNames={enabledMidNames}
                         enabledJgNames={enabledJgNames}
+                        allyTeammates={allyTeammates}
                         champDB={champDB}
                       />
                     </div>

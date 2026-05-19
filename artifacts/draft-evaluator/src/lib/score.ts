@@ -55,6 +55,10 @@ export interface DuoBreakdown {
   synFromJg?: { wr: number; d2: number; n: number };
   synAvg?: { wr: number; d2: number; n: number };
 
+  /** Weighted avg synergy WR with drafted top/adc/support teammates. */
+  allyDraftSynergyWr?: number;
+  allyDraftSynergyD2?: number;
+
   combinedWr: number;
   combinedDelta: number;
 
@@ -107,6 +111,12 @@ export interface RankOpts {
    * Multiplier = 0.5 + avgComfort/10 → range 0.6–1.5.
    */
   comfortByKey?: Record<number, number>;
+  /**
+   * Ally teammates already drafted (top, bottom/ADC, support).
+   * Key = EnemyLane ("top" | "bottom" | "support"), value = champion key.
+   * Synergy with these picks is factored in using FULL_DRAFT_LANE_WEIGHTS.
+   */
+  allyDraft?: Partial<Record<EnemyLane, number>>;
 }
 
 /**
@@ -186,6 +196,33 @@ export function rankDuos(opts: RankOpts): DuoBreakdown[] {
 
       const baseMidWr = ms.champWr || 50;
       const baseJgWr  = js.champWr || 50;
+
+      // ===== ALLY DRAFT SYNERGY (top / adc / support teammates already picked) =====
+      // Weights mirror the full-draft lane importance: top=0.4, bottom=0.25, support=0.4
+      const ALLY_DRAFT_ROLES: EnemyLane[] = ["top", "bottom", "support"];
+      const allyDraftMap = opts.allyDraft ?? {};
+      const allyWrParts: { v: number; w: number }[] = [];
+      const allyD2Parts: { v: number; w: number }[] = [];
+      for (const role of ALLY_DRAFT_ROLES) {
+        const allyCid = allyDraftMap[role];
+        if (allyCid === undefined) continue;
+        const w = FULL_DRAFT_LANE_WEIGHTS[role];
+        const midSyn = findSE(ms.synergyByLane?.[role] ?? [], allyCid);
+        const jgSyn  = findSE(js.synergyByLane?.[role] ?? [], allyCid);
+        const wrVals: number[] = [];
+        const d2Vals: number[] = [];
+        if (midSyn) { wrVals.push(midSyn.wr); d2Vals.push(midSyn.d2); }
+        if (jgSyn)  { wrVals.push(jgSyn.wr);  d2Vals.push(jgSyn.d2);  }
+        if (wrVals.length) {
+          allyWrParts.push({ v: wrVals.reduce((a, b) => a + b) / wrVals.length, w });
+          allyD2Parts.push({ v: d2Vals.reduce((a, b) => a + b) / d2Vals.length, w });
+        }
+      }
+      if (allyWrParts.length) {
+        d.allyDraftSynergyWr = weightedAvg(allyWrParts);
+        d.allyDraftSynergyD2 = weightedAvg(allyD2Parts);
+      }
+
       const q = getQualitative(m.name, j.name);
       d.qualScore = q.score;
       d.qualDescription = q.description;
@@ -240,6 +277,7 @@ export function rankDuos(opts: RankOpts): DuoBreakdown[] {
         };
 
         if (d.synAvg) { wrParts.push({ v: d.synAvg.wr, w: 0.7 }); d2Parts.push({ v: d.synAvg.d2, w: 0.7 }); }
+        if (allyWrParts.length) { wrParts.push(...allyWrParts); d2Parts.push(...allyD2Parts); }
         wrParts.push({ v: (baseMidWr + baseJgWr) / 2, w: 0.3 });
 
         d.combinedWr = weightedAvg(wrParts);
@@ -290,6 +328,7 @@ export function rankDuos(opts: RankOpts): DuoBreakdown[] {
         ];
         const d2Parts: { v: number; w: number }[] = [{ v: expectedD2, w: 1.6 }];
         if (d.synAvg) { wrParts.push({ v: d.synAvg.wr, w: 0.7 }); d2Parts.push({ v: d.synAvg.d2, w: 0.7 }); }
+        if (allyWrParts.length) { wrParts.push(...allyWrParts); d2Parts.push(...allyD2Parts); }
         d.combinedWr = weightedAvg(wrParts);
         d.combinedDelta = weightedAvg(d2Parts);
 
@@ -330,6 +369,7 @@ export function rankDuos(opts: RankOpts): DuoBreakdown[] {
         if (d.jgVsEnemyMid) { wrParts.push({ v: d.jgVsEnemyMid.vsWr, w: 0.4 }); d2Parts.push({ v: d.jgVsEnemyMid.d2, w: 0.4 }); }
 
         if (d.synAvg) { wrParts.push({ v: d.synAvg.wr, w: 0.7 }); d2Parts.push({ v: d.synAvg.d2, w: 0.7 }); }
+        if (allyWrParts.length) { wrParts.push(...allyWrParts); d2Parts.push(...allyD2Parts); }
         wrParts.push({ v: (baseMidWr + baseJgWr) / 2, w: 0.3 });
 
         d.combinedWr = weightedAvg(wrParts);

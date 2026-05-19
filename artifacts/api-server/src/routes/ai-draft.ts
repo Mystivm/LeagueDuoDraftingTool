@@ -3,17 +3,17 @@ import { openai } from "@workspace/integrations-openai-ai-server";
 
 const router = Router();
 
-/* ---------- in-memory wiki cache (per server lifetime) ---------- */
+/* ---------- in-memory wiki cache (per server lifetime, 15 min TTL) ---------- */
 const wikiCache = new Map<string, { text: string; at: number }>();
-const WIKI_TTL_MS = 15 * 60 * 1000; // 15 minutes
+const WIKI_TTL_MS = 15 * 60 * 1000;
 
 async function fetchChampionKit(championName: string): Promise<string> {
   const cached = wikiCache.get(championName);
   if (cached && Date.now() - cached.at < WIKI_TTL_MS) return cached.text;
 
   try {
-    // LoL wiki MediaWiki API – same endpoint as the URL pattern the user sees:
-    // https://wiki.leagueoflegends.com/en-us/[CHAMPION_NAME]
+    // Source: https://wiki.leagueoflegends.com/en-us/[CHAMPION_NAME]
+    // Using the MediaWiki API for structured content extraction
     const wikiName = championName.replace(/ /g, "_");
     const url =
       `https://wiki.leagueoflegends.com/en-us/api.php` +
@@ -30,21 +30,20 @@ async function fetchChampionKit(championName: string): Promise<string> {
     const wikitext = page?.revisions?.[0]?.slots?.main?.["*"] ?? "";
     if (!wikitext) return "";
 
-    // Try to find the abilities / kit section first for richer content
+    // Prefer the abilities section for rich content
     let section = "";
-    for (const marker of ["==Abilities==", "==Kit==", "==Skills==", "==Champion Spotlight=="]) {
+    for (const marker of ["==Abilities==", "==Kit==", "==Skills=="]) {
       const idx = wikitext.indexOf(marker);
       if (idx !== -1) { section = wikitext.slice(idx, idx + 8000); break; }
     }
     if (!section) section = wikitext.slice(0, 6000);
 
-    // Attempt to pull description= parameters from ability templates (most content-rich)
+    // Try to extract description= parameters (ability templates have the richest info)
     const descMatches = [...section.matchAll(/\|description\d*\s*=\s*([^|={}<>]{15,400})/g)];
     let text: string;
     if (descMatches.length >= 2) {
       text = descMatches.slice(0, 8).map(m => m[1].trim().replace(/\n+/g, " ")).join(" | ");
     } else {
-      // Fallback: strip templates and wiki markup, keep plain prose
       text = section
         .replace(/\{\{[^{}]*\}\}/g, " ")
         .replace(/\[\[(?:[^\]|]+\|)?([^\]]+)\]\]/g, "$1")
@@ -62,54 +61,68 @@ async function fetchChampionKit(championName: string): Promise<string> {
   }
 }
 
+interface AllyTeammate { name: string; role: string }
+
 function buildSystemPrompt(
   allyMids: string[],
   allyJgs: string[],
+  allyTeammates: AllyTeammate[],
   enemyNames: string[],
   kitsByName: Record<string, string>,
 ): string {
-  const kitLine = (name: string) => {
+  const kitLine = (name: string, roleLabel?: string) => {
     const kit = kitsByName[name];
+    const prefix = roleLabel ? `${roleLabel} — ${name}` : name;
     return kit
-      ? `- ${name}: ${kit}`
-      : `- ${name}: (kit data unavailable — use your training knowledge of this champion's abilities)`;
+      ? `- ${prefix}: ${kit}`
+      : `- ${prefix}: (kit unavailable — use training knowledge)`;
   };
 
   const allySection =
-    `ALLY CHAMPION KITS (our team's pool — fetched from the LoL wiki):\n\n` +
-    (allyMids.length ? `MIDLANERS:\n${allyMids.map(kitLine).join("\n")}\n` : "") +
-    (allyJgs.length  ? `\nJUNGLERS:\n${allyJgs.map(kitLine).join("\n")}\n`  : "");
+    `ALLY POOL (our mid + jungle options — kits from the LoL wiki):\n\n` +
+    (allyMids.length ? `MIDLANERS:\n${allyMids.map(n => kitLine(n)).join("\n")}\n` : "") +
+    (allyJgs.length  ? `\nJUNGLERS:\n${allyJgs.map(n => kitLine(n)).join("\n")}\n`  : "");
+
+  const teammatesSection = allyTeammates.length > 0
+    ? `\nALREADY DRAFTED TEAMMATES (other lanes, fixed picks):\n` +
+      allyTeammates.map(t => kitLine(t.name, t.role.toUpperCase())).join("\n") + "\n"
+    : "";
 
   const enemySection = enemyNames.length > 0
-    ? `\nENEMY CHAMPION KITS (fetched from the LoL wiki):\n${enemyNames.map(kitLine).join("\n")}`
+    ? `\nENEMY PICKS (kits from the LoL wiki):\n${enemyNames.map(n => kitLine(n)).join("\n")}`
     : "\nNo specific enemies selected — perform blind pick analysis.";
 
-  return `You are an expert League of Legends analyst with deep knowledge of champion kits \
-(CC types, engage range, damage profiles, win conditions, itemisation timing).
+  return `You are an expert League of Legends drafter and analyst with deep knowledge of champion kits \
+(CC types, damage profiles, engage range, win conditions, itemisation timing).
 
-${allySection}${enemySection}
+${allySection}${teammatesSection}${enemySection}
 
-Your role: Analyse the draft and recommend the BEST duo combo and best individual picks from our ally pool.
-
-CRITICAL RULES:
-1. Stats/winrate data from Lolalytics is the primary ranking signal — this AI analysis is a SUPPLEMENTARY qualitative layer.
-2. Base reasoning on actual ability mechanics: CC types (knockup vs stun vs slow), engage range, damage output timing, win condition alignment.
-3. Be specific: cite actual ability names and interactions (e.g. "Sejuani R → Yasuo R" or "Volibear Q knockup enables Last Breath").
-4. Note hard counters: any enemy ability that specifically negates one of our picks, and how to play around it.
-5. Keep each section to 2–4 sentences. Be precise — do not repeat stats the app already shows.
-6. Do NOT fabricate ability details; if unsure, note the uncertainty and reason from principles.`;
+INSTRUCTIONS:
+1. Stats/winrate from Lolalytics are the primary ranking signal — your analysis is SUPPLEMENTARY qualitative context.
+2. Base ALL reasoning on kit mechanics: CC type (knockup vs stun vs slow), engage range, damage output timing, and win condition alignment.
+3. When drafted teammates are provided, factor in how our mid/jungle picks synergise with THEM (e.g. "Yasuo Last Breath off Malphite R", "Viktor W extended by Jarvan E+Q wall").
+4. Be specific: cite exact ability names and interactions. Never generalise without a mechanic reason.
+5. Note hard counters: any enemy ability that negates our picks, and how to play around it.
+6. Keep each section to 2–4 sentences. Do NOT repeat statistics shown in the app.`;
 }
 
 router.post("/ai/draft-analysis", async (req, res) => {
   try {
     const {
-      enemies    = [],
-      enabledMids = [],
-      enabledJgs  = [],
-    } = req.body as { enemies?: string[]; enabledMids?: string[]; enabledJgs?: string[] };
+      enemies        = [],
+      enabledMids    = [],
+      enabledJgs     = [],
+      allyTeammates  = [],
+    } = req.body as {
+      enemies?: string[];
+      enabledMids?: string[];
+      enabledJgs?: string[];
+      allyTeammates?: AllyTeammate[];
+    };
 
-    // Fetch wiki kits for ALL champions in parallel (allies + enemies)
-    const allChampNames = [...new Set([...enabledMids, ...enabledJgs, ...enemies])];
+    // Fetch LoL wiki kits for ALL referenced champions in parallel
+    const teammateNames = allyTeammates.map(t => t.name);
+    const allChampNames = [...new Set([...enabledMids, ...enabledJgs, ...enemies, ...teammateNames])];
     const kitsByName: Record<string, string> = {};
     await Promise.all(
       allChampNames.map(async name => {
@@ -119,28 +132,34 @@ router.post("/ai/draft-analysis", async (req, res) => {
     );
 
     const poolDesc = enabledMids.length || enabledJgs.length
-      ? `Our available pool — Mids: ${enabledMids.join(", ") || "none"} | Junglers: ${enabledJgs.join(", ") || "none"}.`
-      : "All allies in pool available.";
+      ? `Our pool — Mids: ${enabledMids.join(", ") || "none"} | Junglers: ${enabledJgs.join(", ") || "none"}.`
+      : "Full pool available.";
+
+    const teammatesDesc = allyTeammates.length > 0
+      ? ` Drafted teammates: ${allyTeammates.map(t => `${t.name} (${t.role})`).join(", ")}.`
+      : "";
 
     const enemyDesc = enemies.length > 0
-      ? `Enemy draft: ${enemies.join(", ")}.`
-      : "No enemies selected (blind pick analysis).";
+      ? ` Enemy draft: ${enemies.join(", ")}.`
+      : " No enemies selected (blind pick).";
 
-    const userPrompt = `${poolDesc} ${enemyDesc}
+    const hasTeammates = allyTeammates.length > 0;
+
+    const userPrompt = `${poolDesc}${teammatesDesc}${enemyDesc}
 
 Please provide:
-1. **Best duo combo** from our pool vs this enemy draft, with kit-synergy reasoning.
-2. **Best mid pick** individually (focus on the enemy mid matchup if one is selected).
-3. **Best jungle pick** individually (focus on the enemy jungle matchup if one is selected).
-4. **Key threats** — enemy abilities that specifically counter our top picks, and how to play around them.
+1. **Best duo combo** from our mid/jungle pool — include how they synergise with ${hasTeammates ? "our drafted teammates AND " : ""}the enemy draft.
+2. **Best mid pick** individually — focus on the enemy mid matchup if one is selected.
+3. **Best jungle pick** individually — focus on the enemy jungle matchup if one is selected.
+${hasTeammates ? "4. **Teammate synergy** — which of our mid/jungle picks has the strongest mechanical combo with our drafted top/adc/support (cite specific ability interactions).\n5." : "4."} **Key threats** — enemy abilities that counter our top picks, and how to play around them.
 
 Keep each section to 2–4 sentences. Be precise about ability names and interactions.`;
 
     const completion = await openai.chat.completions.create({
       model: "gpt-4.1-mini",
-      max_completion_tokens: 1024,
+      max_completion_tokens: 1200,
       messages: [
-        { role: "system", content: buildSystemPrompt(enabledMids, enabledJgs, enemies, kitsByName) },
+        { role: "system", content: buildSystemPrompt(enabledMids, enabledJgs, allyTeammates, enemies, kitsByName) },
         { role: "user",   content: userPrompt },
       ],
     });

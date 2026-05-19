@@ -15,9 +15,10 @@ interface Props {
   value?: number;
   onChange: (v?: number) => void;
   metaKeys?: Set<number>; // keys considered meta — others get a "non-meta" tag
+  placeholder?: string;
 }
 
-export function EnemySelect({ label, candidates, champDB, value, onChange, metaKeys }: Props) {
+export function EnemySelect({ label, candidates, champDB, value, onChange, metaKeys, placeholder = "Select an enemy..." }: Props) {
   const [open, setOpen] = useState(false);
 
   const items = useMemo(() => {
@@ -53,7 +54,7 @@ export function EnemySelect({ label, candidates, champDB, value, onChange, metaK
                 <span className="font-medium">{selected.name}</span>
               </span>
             ) : (
-              <span className="text-muted-foreground">Select an enemy...</span>
+              <span className="text-muted-foreground">{placeholder}</span>
             )}
             <ChevronsUpDown className="size-4 opacity-50" />
           </Button>

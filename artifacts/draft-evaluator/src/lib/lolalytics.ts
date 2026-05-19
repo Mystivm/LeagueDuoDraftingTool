@@ -31,6 +31,9 @@ export interface ChampPatchSnapshot {
   countersByLane: Record<EnemyLane, CounterEntry[]>;
   counterSame: CounterEntry[];
   counterCross: CounterEntry[];
+  /** Synergy with teammates in every role, keyed by Lolalytics lane string. */
+  synergyByLane: Partial<Record<string, SynergyEntry[]>>;
+  /** Backward-compat alias — cross-lane synergy (mid↔jg). */
   synergyOther: SynergyEntry[];
   champWr: number;
 }
@@ -80,11 +83,19 @@ function parseCounters(json: any): { entries: CounterEntry[]; champWr: number } 
   return { entries, champWr };
 }
 
-function parseTeamSynergy(json: any, otherLane: "middle" | "jungle"): SynergyEntry[] {
-  const arr = json?.team?.[otherLane] ?? [];
-  return arr.map((row: any[]) => ({
-    cid: row[0], wr: row[1], d1: row[2], d2: row[3], pr: row[4], n: row[5],
-  }));
+const TEAM_LANES = ["top", "jungle", "middle", "bottom", "support"] as const;
+
+function parseAllSynergies(json: any): Partial<Record<string, SynergyEntry[]>> {
+  const out: Partial<Record<string, SynergyEntry[]>> = {};
+  for (const lane of TEAM_LANES) {
+    const arr: any[] = json?.team?.[lane] ?? [];
+    if (arr.length) {
+      out[lane] = arr.map((row: any[]) => ({
+        cid: row[0], wr: row[1], d1: row[2], d2: row[3], pr: row[4], n: row[5],
+      }));
+    }
+  }
+  return out;
 }
 
 export async function fetchChampSnapshot(
@@ -105,11 +116,13 @@ export async function fetchChampSnapshot(
     if (vs === lane) champWr = parsed.champWr;
   });
 
+  const synergyByLane = parseAllSynergies(team);
   return {
     countersByLane,
     counterSame:   countersByLane[lane],
     counterCross:  countersByLane[otherLane],
-    synergyOther:  parseTeamSynergy(team, otherLane),
+    synergyByLane,
+    synergyOther:  synergyByLane[otherLane] ?? [],
     champWr,
   };
 }
