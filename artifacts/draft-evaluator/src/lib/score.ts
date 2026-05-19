@@ -1,5 +1,5 @@
 import { ENEMY_LANES, type Snapshot, type CounterEntry, type SynergyEntry, type EnemyLane } from "./lolalytics";
-import { ALLY_MIDS, ALLY_JGS, getQualitative } from "./data";
+import { type AllyChamp, getQualitative } from "./data";
 
 export type Mode = "winrate" | "delta";
 
@@ -86,6 +86,8 @@ export const FULL_DRAFT_LANE_WEIGHTS: Record<EnemyLane, number> = {
 
 export interface RankOpts {
   snap: Snapshot;
+  mids: AllyChamp[];
+  jgs: AllyChamp[];
   enemyMidKey?: number;
   enemyJgKey?: number;
   mode: Mode;
@@ -112,7 +114,7 @@ export interface RankOpts {
  * scoring is used (expected WR across the meta − polarization penalty).
  */
 export function rankDuos(opts: RankOpts): DuoBreakdown[] {
-  const { snap, enemyMidKey, enemyJgKey, mode, weight, enabledMidKeys, enabledJgKeys, metaMidKeys, metaJgKeys } = opts;
+  const { snap, mids, jgs, enemyMidKey, enemyJgKey, mode, weight, enabledMidKeys, enabledJgKeys, metaMidKeys, metaJgKeys } = opts;
   const W = Math.max(0, Math.min(100, weight)) / 100;
   const enemiesByLane = opts.enemiesByLane ?? {};
   const pickedLanes = ENEMY_LANES.filter(l => enemiesByLane[l] !== undefined);
@@ -143,13 +145,13 @@ export function rankDuos(opts: RankOpts): DuoBreakdown[] {
   }
 
   const out: DuoBreakdown[] = [];
-  for (const m of ALLY_MIDS) {
+  for (const m of mids) {
     if (enabledMidKeys && !enabledMidKeys.has(m.key)) continue;
     if (enemyKeySet.has(m.key)) continue;
     const ms = snap.mids[m.name];
     if (!ms) continue;
 
-    for (const j of ALLY_JGS) {
+    for (const j of jgs) {
       if (enabledJgKeys && !enabledJgKeys.has(j.key)) continue;
       if (enemyKeySet.has(j.key)) continue;
       const js = snap.jgs[j.name];
@@ -434,6 +436,7 @@ export interface SoloPick {
 
 export interface SoloOpts {
   snap: Snapshot;
+  allies: AllyChamp[];
   enemyKey: number;
   lane: "mid" | "jg";
   enabledKeys: Set<number>;
@@ -441,8 +444,7 @@ export interface SoloOpts {
 }
 
 export function rankSolo(opts: SoloOpts): SoloPick[] {
-  const { snap, enemyKey, lane, enabledKeys, mode } = opts;
-  const allies = lane === "mid" ? ALLY_MIDS : ALLY_JGS;
+  const { snap, allies, enemyKey, lane, enabledKeys, mode } = opts;
   const src = lane === "mid" ? snap.mids : snap.jgs;
   const out: SoloPick[] = [];
 
@@ -485,6 +487,8 @@ export interface BanRecommendation {
 
 export interface BanOpts {
   snap: Snapshot;
+  mids: AllyChamp[];
+  jgs: AllyChamp[];
   enabledMidKeys: Set<number>;
   enabledJgKeys: Set<number>;
   metaMidKeys?: Set<number>;
@@ -493,10 +497,10 @@ export interface BanOpts {
 }
 
 export function recommendBans(opts: BanOpts): BanRecommendation[] {
-  const { snap, enabledMidKeys, enabledJgKeys, metaMidKeys, metaJgKeys, topN = 5 } = opts;
+  const { snap, mids, jgs, enabledMidKeys, enabledJgKeys, metaMidKeys, metaJgKeys, topN = 5 } = opts;
 
-  const enabledMids = ALLY_MIDS.filter(m => enabledMidKeys.has(m.key));
-  const enabledJgs = ALLY_JGS.filter(j => enabledJgKeys.has(j.key));
+  const enabledMids = mids.filter(m => enabledMidKeys.has(m.key));
+  const enabledJgs  = jgs.filter(j => enabledJgKeys.has(j.key));
   if (enabledMids.length === 0 || enabledJgs.length === 0) return [];
 
   // Build the candidate enemy lists from our ally counter pages, restricted to meta.
@@ -617,6 +621,7 @@ export interface SoloRanking {
 
 export interface SoloModeOpts {
   snap: Snapshot;
+  allies: AllyChamp[];
   lane: "mid" | "jg";
   enemies: Partial<Record<EnemyLane, number>>; // sparse; up to 5 keys
   enabledKeys: Set<number>;
@@ -631,8 +636,7 @@ export interface SoloModeOpts {
 }
 
 export function rankSoloMode(opts: SoloModeOpts): SoloRanking[] {
-  const { snap, lane, enemies, enabledKeys, mode, metaSameLane } = opts;
-  const allies = lane === "mid" ? ALLY_MIDS : ALLY_JGS;
+  const { snap, allies, lane, enemies, enabledKeys, mode, metaSameLane } = opts;
   const src = lane === "mid" ? snap.mids : snap.jgs;
   const ownLane: EnemyLane = lane === "mid" ? "middle" : "jungle";
   const weights = lane === "mid" ? MID_LANE_WEIGHTS : JG_LANE_WEIGHTS;
